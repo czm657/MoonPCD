@@ -1,0 +1,366 @@
+{
+  "status": "Independent synthetic reference values, not an execution report.",
+  "byte_order": "little",
+  "record_layout": "packed",
+  "nan_token": "nan",
+  "valid_pairs": {
+    "mixed": {
+      "ascii": "mixed_ascii.pcd",
+      "binary": "mixed_binary.pcd",
+      "width": 2,
+      "height": 2,
+      "viewpoint": [
+        1.0,
+        -2.0,
+        0.5,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fields": [
+        {
+          "name": "x",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 0
+        },
+        {
+          "name": "y",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 4
+        },
+        {
+          "name": "z",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 8
+        },
+        {
+          "name": "intensity",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 12
+        },
+        {
+          "name": "ring",
+          "type": "U",
+          "size": 2,
+          "count": 1,
+          "offset": 16
+        },
+        {
+          "name": "time",
+          "type": "F",
+          "size": 8,
+          "count": 1,
+          "offset": 18
+        },
+        {
+          "name": "descriptor",
+          "type": "F",
+          "size": 4,
+          "count": 3,
+          "offset": 26
+        }
+      ],
+      "values_per_point": 9,
+      "bytes_per_point": 38,
+      "payload_bytes": 152,
+      "rows_flat": [
+        [
+          1.0000038146972656,
+          -2,
+          0.5,
+          10.25,
+          3,
+          1700000000.125,
+          1,
+          2,
+          3
+        ],
+        [
+          -1,
+          2,
+          3,
+          20.5,
+          7,
+          1700000000.25,
+          4,
+          5,
+          6
+        ],
+        [
+          0,
+          4,
+          -0.25,
+          30.75,
+          256,
+          1700000000.375,
+          7,
+          8,
+          9
+        ],
+        [
+          0.125,
+          1,
+          2,
+          40,
+          65535,
+          1700000000.5,
+          10,
+          11,
+          12
+        ]
+      ]
+    },
+    "typed": {
+      "ascii": "typed_ascii.pcd",
+      "binary": "typed_binary.pcd",
+      "width": 2,
+      "height": 1,
+      "viewpoint": [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fields": [
+        {
+          "name": "label",
+          "type": "U",
+          "size": 4,
+          "count": 1,
+          "offset": 0
+        },
+        {
+          "name": "shift",
+          "type": "I",
+          "size": 4,
+          "count": 1,
+          "offset": 4
+        },
+        {
+          "name": "bias",
+          "type": "I",
+          "size": 2,
+          "count": 1,
+          "offset": 8
+        },
+        {
+          "name": "quality",
+          "type": "U",
+          "size": 1,
+          "count": 1,
+          "offset": 10
+        },
+        {
+          "name": "flag",
+          "type": "I",
+          "size": 1,
+          "count": 1,
+          "offset": 11
+        }
+      ],
+      "values_per_point": 5,
+      "bytes_per_point": 12,
+      "payload_bytes": 24,
+      "rows_flat": [
+        [
+          4294967295,
+          -2147483648,
+          -32768,
+          255,
+          -128
+        ],
+        [
+          0,
+          2147483647,
+          32767,
+          0,
+          127
+        ]
+      ]
+    },
+    "reordered": {
+      "ascii": "reordered_ascii.pcd",
+      "binary": "reordered_binary.pcd",
+      "width": 2,
+      "height": 1,
+      "viewpoint": [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fields": [
+        {
+          "name": "z",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 0
+        },
+        {
+          "name": "ring",
+          "type": "U",
+          "size": 2,
+          "count": 1,
+          "offset": 4
+        },
+        {
+          "name": "x",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 6
+        },
+        {
+          "name": "y",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 10
+        }
+      ],
+      "values_per_point": 4,
+      "bytes_per_point": 14,
+      "payload_bytes": 28,
+      "rows_flat": [
+        [
+          2,
+          0,
+          -1,
+          0.125
+        ],
+        [
+          "nan",
+          255,
+          2,
+          -3
+        ]
+      ]
+    },
+    "xyz": {
+      "ascii": "xyz_ascii.pcd",
+      "binary": "xyz_binary.pcd",
+      "width": 2,
+      "height": 1,
+      "viewpoint": [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fields": [
+        {
+          "name": "x",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 0
+        },
+        {
+          "name": "y",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 4
+        },
+        {
+          "name": "z",
+          "type": "F",
+          "size": 4,
+          "count": 1,
+          "offset": 8
+        }
+      ],
+      "values_per_point": 3,
+      "bytes_per_point": 12,
+      "payload_bytes": 24,
+      "rows_flat": [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          -1.5,
+          0.5,
+          4
+        ]
+      ]
+    }
+  },
+  "probes": {
+    "bad_field_arity.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "FieldArity",
+      "change": "SIZE has 6 entries for 7 fields"
+    },
+    "bad_count.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "InvalidCount",
+      "change": "descriptor COUNT is 0"
+    },
+    "bad_shape.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "ShapeMismatch",
+      "change": "WIDTH x HEIGHT = 4 but POINTS = 3"
+    },
+    "bad_ascii_row.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "RowArity",
+      "change": "point 2 has 8 values instead of 9"
+    },
+    "bad_ascii_points.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "PointCountMismatch",
+      "change": "3 rows instead of 4"
+    },
+    "bad_uint16.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "OutOfRange",
+      "change": "point 4 ring exceeds UInt16"
+    },
+    "bad_short.pcd": {
+      "base": "mixed_binary.pcd",
+      "expected": "TruncatedPayload",
+      "change": "151 bytes instead of 152"
+    },
+    "bad_extra.pcd": {
+      "base": "mixed_binary.pcd",
+      "expected": "TrailingData",
+      "change": "one additional nonzero byte"
+    },
+    "padding.pcd": {
+      "base": "mixed_binary.pcd",
+      "expected": "TrailingData (strict) / accept with warning (optional compatibility)",
+      "change": "4 extra zero bytes, synthetic probe only"
+    },
+    "changed.pcd": {
+      "base": "mixed_binary.pcd",
+      "expected": "Structurally valid / comparison must fail",
+      "change": "point 2 ring 7 -> 6 at payload offset 54, zero-based"
+    },
+    "compressed_header.pcd": {
+      "base": "mixed_ascii.pcd",
+      "expected": "UnsupportedEncoding",
+      "change": "header only, no compressed data"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# MoonPCD synthetic example
+VERSION 0.7
+FIELDS z ring x y
+SIZE 4 2 4 4
+TYPE F U F F
+WIDTH 2
+HEIGHT 1
+VIEWPOINT 0 0 0 1 0 0 0
+POINTS 2
+DATA ascii
+2 0 -1 0.125
+nan 255 2 -3

@@ -1,3 +1,10 @@
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/string",
 }
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+} for "wbtest"

@@ -1,2 +1,2 @@
 * text=auto eol=lf
-*.pcd -text
+*.pcd -text whitespace=cr-at-eol
