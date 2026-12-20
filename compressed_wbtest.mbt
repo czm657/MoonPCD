@@ -71,3 +71,43 @@ test "compressed sizes are unsigned and validated before decompressing" {
     assert_eq(message, why)
   }
 }
+
+///|
+test "LZF writes real matches and supports literal-only expansion" {
+  let repeated = Bytes::make(4096, b'x')
+  let packed = lzf_encode(repeated[:])
+  assert_true(packed.length() < 64)
+  assert_eq(packed[:2], b"\x00x"[:])
+  assert_true(packed[2].to_int() >= 32)
+  assert_eq(lzf_decode(packed[:], repeated.length()), repeated)
+  for size in [1, 31, 32, 33, 256] {
+    let literal = Bytes::makei(size, i => i.to_byte())
+    let packed = lzf_encode(literal[:])
+    assert_eq(packed.length(), size + (size + 31) / 32)
+    assert_eq(lzf_decode(packed[:], size), literal)
+  }
+}
+
+///|
+test "binary_compressed preserves signed zero and NaN payloads" {
+  let meta = metadata(layout([("v", F32, 2), ("t", F64, 1)]), 2, 1, viewpoint=[
+    -0.0, 0, 0, 1, 0, 0, 0,
+  ])
+  let cloud = from_rows(meta, [
+    [
+      Single(-0.0F),
+      Single(Float::reinterpret_from_int(0x7fc00012)),
+      Real(1700000000.125),
+    ],
+    [
+      Single(0.0F),
+      Single(Float::reinterpret_from_int(0xffc00034)),
+      Real(1700000000.25),
+    ],
+  ])
+  let encoded = encode(cloud, BinaryCompressed)
+  assert_eq(parse_header(encoded).encoding, BinaryCompressed)
+  let restored = decode(encoded)
+  assert_eq(restored.records(), cloud.records())
+  assert_eq(cloud.compare(restored).difference_count, 0)
+}

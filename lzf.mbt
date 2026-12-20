@@ -52,3 +52,68 @@ fn lzf_decode(input : BytesView, size : Int32) -> Bytes raise PcdError {
   }
   Bytes::from_array(output[:])
 }
+
+///|
+fn write_lzf_literal(
+  output : @buffer.Buffer,
+  input : BytesView,
+  start : Int32,
+  end : Int32,
+) -> Unit {
+  if end > start {
+    output.write_byte((end - start - 1).to_byte())
+    output.write_bytesview(input[start:end])
+  }
+}
+
+///|
+/// Greedy LZF encoder. Remember a recent position for a three-byte prefix,
+/// then compare actual bytes before emitting a reference. Literal spans
+/// are emitted in blocks of at most 32 bytes.
+fn lzf_encode(input : BytesView) -> Bytes {
+  let positions = FixedArray::make(65536, -1)
+  let output = @buffer.Buffer()
+  let end = input.length()
+  let mut pos = 0
+  let mut literal = 0
+  while pos < end {
+    let mut length = 0
+    let mut distance = 0
+    if end - pos >= 3 {
+      let prefix = (input[pos].to_int() << 16) |
+        (input[pos + 1].to_int() << 8) |
+        input[pos + 2].to_int()
+      let hash = prefix.reinterpret_as_uint() * 0x9e3779b1U
+      let index = (hash >> 16).reinterpret_as_int()
+      let previous = positions[index]
+      positions[index] = pos
+      distance = pos - previous
+      if previous >= 0 && distance <= 8192 {
+        let limit = (end - pos).min(264)
+        while length < limit && input[previous + length] == input[pos + length] {
+          length += 1
+        }
+      }
+    }
+    if length >= 3 {
+      write_lzf_literal(output, input, literal, pos)
+      let offset = distance - 1
+      let length_code = length - 2
+      output.write_byte(((length_code.min(7) << 5) | (offset >> 8)).to_byte())
+      if length_code >= 7 {
+        output.write_byte((length_code - 7).to_byte())
+      }
+      output.write_byte(offset.to_byte())
+      pos += length
+      literal = pos
+    } else {
+      pos += 1
+      if pos - literal == 32 {
+        write_lzf_literal(output, input, literal, pos)
+        literal = pos
+      }
+    }
+  }
+  write_lzf_literal(output, input, literal, end)
+  output.to_bytes()
+}

@@ -268,6 +268,28 @@ def check_compressed_input():
         assert "LZF byte 0" in run("check", bad, code=2)
 
 
+def check_compressed_output():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        source = DATA / "mixed_binary.pcd"
+        compressed = folder / "packed.pcd"
+        run("convert", source, compressed, "--to", "binary_compressed")
+        assert "PCD 0.7 binary_compressed" in run("info", compressed)
+        assert run("diff", source, compressed).strip() == "equal: 4 points"
+        assert run("stats", source) == run("stats", compressed)
+        before = compressed.read_bytes()
+        run("convert", source, compressed, "--to", "binary_compressed", code=1)
+        assert compressed.read_bytes() == before
+        selected = folder / "selected.pcd"
+        run("select", compressed, selected, "ring", "descriptor")
+        assert "PCD 0.7 binary_compressed" in run("info", selected)
+        assert "ring U16 finite=4 nan=0 min=3 max=65535" in run("stats", selected, "ring")
+        cropped = folder / "cropped.pcd"
+        run("crop", compressed, cropped, "--box", "-1", "1", "2", "0.125", "2", "3")
+        assert "PCD 0.7 binary_compressed  2x1" in run("info", cropped)
+        assert "ring U16 finite=2 nan=0 min=7 max=65535" in run("stats", cropped, "ring")
+
+
 if __name__ == "__main__":
     check_inspection()
     check_conversion()
@@ -276,4 +298,5 @@ if __name__ == "__main__":
     check_stats()
     check_crop()
     check_compressed_input()
-    print("CLI inspection, validation, conversion, comparison, selection, statistics and crop passed")
+    check_compressed_output()
+    print("CLI inspection, validation, conversion, comparison, selection, statistics, crop and compression passed")

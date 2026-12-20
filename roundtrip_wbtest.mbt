@@ -12,12 +12,17 @@ fn assert_component(x : Value, y : Value) -> Unit raise {
 }
 
 ///|
-async test "four schemas by two input modes by two output modes" {
+async test "four schemas by three input modes by three output modes" {
   for schema in ["xyz", "mixed", "typed", "reordered"] {
     let reference = decode(@fs.read_binary("testdata/\{schema}_binary.pcd"))
-    for source in ["ascii", "binary"] {
-      let src = decode(@fs.read_binary("testdata/\{schema}_\{source}.pcd"))
-      for dest in [Binary, Ascii] {
+    let inputs = [
+      @fs.read_binary("testdata/\{schema}_ascii.pcd"),
+      @fs.read_binary("testdata/\{schema}_binary.pcd"),
+      encode(reference, BinaryCompressed),
+    ]
+    for input in inputs {
+      let src = decode(input)
+      for dest in [Binary, Ascii, BinaryCompressed] {
         let encoded = encode(src, dest)
         assert_eq(parse_header(encoded).encoding, dest)
         let r = decode(encoded)

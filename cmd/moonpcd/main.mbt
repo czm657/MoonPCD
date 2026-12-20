@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
 }
 
 ///|
@@ -89,6 +89,7 @@ async fn execute(args : Array[String]) -> Unit {
       let format : @pcd.Encoding = match mode {
         "ascii" => Ascii
         "binary" => Binary
+        "binary_compressed" => BinaryCompressed
         _ => {
           eprintln(usage())
           @env.exit(1)

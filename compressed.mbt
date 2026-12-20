@@ -31,6 +31,9 @@ fn decode_compressed(
     )
   }
   let planes = lzf_decode(input[8:], expected)
+  if meta.layout.fields().length() == 1 {
+    return decode_binary(meta, planes[:])
+  }
   let records = FixedArray::make(expected, b'\x00')
   for field in meta.layout.fields() {
     let width = field.count * field.scalar.size()
@@ -45,4 +48,33 @@ fn decode_compressed(
     }
   }
   decode_binary(meta, Bytes::from_array(records[:])[:])
+}
+
+///|
+fn encode_compressed(cloud : Cloud, header : Bytes) -> Bytes {
+  let raw = cloud.records()
+  let meta = cloud.meta
+  let fields = meta.layout.fields()
+  let stream = if fields.length() == 1 {
+    lzf_encode(raw)
+  } else {
+    let planes = FixedArray::make(raw.length(), b'\x00')
+    for field in fields {
+      let width = field.count * field.scalar.size()
+      let plane = field.offset * meta.points
+      for point in 0..<meta.points {
+        let pos = point * meta.layout.stride + field.offset
+        planes.blit_from_bytesview(plane + point * width, raw[pos:pos + width])
+      }
+    }
+    lzf_encode(Bytes::from_array(planes[:])[:])
+  }
+  // The 64 MiB packed limit plus LZF literal overhead and the header fits
+  // within the existing 128 MiB file limit and both uint32 size words.
+  let output = @buffer.Buffer(capacity=header.length() + 8 + stream.length())
+  output.write_bytesview(header[:])
+  output.write_uint_le(stream.length().reinterpret_as_uint())
+  output.write_uint_le(raw.length().reinterpret_as_uint())
+  output.write_bytesview(stream[:])
+  output.to_bytes()
 }

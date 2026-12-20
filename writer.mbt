@@ -109,6 +109,6 @@ pub fn encode(cloud : Cloud, mode : Encoding) -> Bytes raise PcdError {
       out.to_bytes()
     }
     Ascii => encode_ascii(cloud, header)
-    BinaryCompressed => raise Unsupported("writing binary_compressed")
+    BinaryCompressed => encode_compressed(cloud, header)
   }
 }
