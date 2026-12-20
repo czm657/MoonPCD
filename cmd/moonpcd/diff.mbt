@@ -9,17 +9,6 @@ fn parse_diff_limit(text : String) -> Int32 {
 }
 
 ///|
-fn float_label(value : Double) -> String {
-  if value.is_nan() {
-    return "nan"
-  }
-  if value == 0.0 && value.reinterpret_as_int64() < 0L {
-    return "-0.0"
-  }
-  value.to_string()
-}
-
-///|
 fn value_label(value : @pcd.Value) -> String {
   match value {
     Signed(x) => x.to_string()

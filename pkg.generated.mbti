@@ -34,6 +34,7 @@ pub struct Cloud {
   // private fields
 }
 pub fn Cloud::compare(Self, Self, max_details? : Int32) -> Comparison
+pub fn Cloud::field_stats(Self, String) -> ArrayView[ComponentStats] raise PcdError
 pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
 pub fn Cloud::records(Self) -> BytesView
 pub fn Cloud::select_fields(Self, ArrayView[String]) -> Self raise PcdError
@@ -42,6 +43,13 @@ pub struct Comparison {
   difference_count : Int32
   details : ArrayView[Difference]
   points_compared : Bool
+}
+
+#derive(@debug.Debug)
+pub struct ComponentStats {
+  finite_count : Int32
+  nan_count : Int32
+  bounds : (Double, Double)?
 }
 
 #derive(@debug.Debug)

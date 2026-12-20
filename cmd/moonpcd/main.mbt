@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]"
 }
 
 ///|
@@ -15,6 +15,17 @@ fn type_label(t : @pcd.Scalar) -> String {
     F32 => "F32"
     F64 => "F64"
   }
+}
+
+///|
+fn float_label(value : Double) -> String {
+  if value.is_nan() {
+    return "nan"
+  }
+  if value == 0.0 && value.reinterpret_as_int64() < 0L {
+    return "-0.0"
+  }
+  value.to_string()
 }
 
 ///|
@@ -87,6 +98,8 @@ async fn execute(args : Array[String]) -> Unit {
         "\{dest}: wrote \{selected.meta.points} points, \{names.length()} fields",
       )
     }
+    [_, "stats", source, .. names] =>
+      print_stats(@pcd.decode(read_input(source, false)), names)
     [_, "--help"] | [_, "-h"] => println(usage())
     _ => {
       eprintln(usage())

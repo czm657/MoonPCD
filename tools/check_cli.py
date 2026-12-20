@@ -167,9 +167,38 @@ def check_selection():
         assert link.is_symlink() and binary_dest.read_bytes().endswith(packed)
 
 
+def check_stats():
+    mixed = DATA / "mixed_binary.pcd"
+    assert run("stats", mixed, "ring", "descriptor", "time").splitlines() == [
+        "ring U16 finite=4 nan=0 min=3 max=65535",
+        "descriptor[0] F32 finite=4 nan=0 min=1 max=10",
+        "descriptor[1] F32 finite=4 nan=0 min=2 max=11",
+        "descriptor[2] F32 finite=4 nan=0 min=3 max=12",
+        "time F64 finite=4 nan=0 min=1700000000.125 max=1700000000.5",
+    ]
+    assert run("stats", mixed) == run("stats", DATA / "mixed_ascii.pcd")
+    assert len(run("stats", mixed).splitlines()) == 9
+    assert run("stats", DATA / "reordered_binary.pcd", "z").strip() == (
+        "z F32 finite=1 nan=1 min=2 max=2"
+    )
+    assert run("stats", DATA / "typed_binary.pcd", "label").strip() == (
+        "label U32 finite=2 nan=0 min=0 max=4294967295"
+    )
+    assert "unknown field: Ring" in run("stats", mixed, "ring", "Ring", code=2)
+    run("stats", DATA / "bad_short.pcd", code=2)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "all_nan.pcd"
+        path.write_text(
+            "VERSION 0.7\nFIELDS v\nSIZE 4\nTYPE F\nWIDTH 2\nHEIGHT 1\n"
+            "POINTS 2\nDATA ascii\nnan\nnan\n"
+        )
+        assert run("stats", path).strip() == "v F32 finite=0 nan=2 min=n/a max=n/a"
+
+
 if __name__ == "__main__":
     check_inspection()
     check_conversion()
     check_comparison()
     check_selection()
-    print("CLI inspection, validation, safe conversion, comparison and field selection passed")
+    check_stats()
+    print("CLI inspection, validation, safe conversion, comparison, selection and statistics passed")

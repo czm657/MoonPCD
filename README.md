@@ -61,6 +61,10 @@ let sensor_fields = cloud.select_fields(["time", "ring", "descriptor"][:])
 let output = @pcd.encode(sensor_fields, Binary)
 ```
 
+Use `cloud.field_stats("descriptor")` to get one `ComponentStats` entry
+per descriptor component. It reports finite and NaN counts and optional
+minimum and maximum bounds.
+
 ## Build, test and run the CLI
 
 Tested with MoonBit v1.0.0-rc2 on Linux. From the module root run
@@ -125,6 +129,22 @@ This produces a four-point, organized cloud without XYZ. The file keeps
 and requires a new destination path. Names are case-sensitive. Missing and
 duplicate names are errors. Binary output
 preserves NaN payloads, and ASCII output preserves NaN positions.
+
+### Inspect value ranges and missing values
+
+```sh
+moon run cmd/moonpcd --target native -- stats testdata/reordered_binary.pcd z ring
+```
+
+```text
+z F32 finite=1 nan=1 min=2 max=2
+ring U16 finite=2 nan=0 min=0 max=255
+```
+
+Omit field names to summarize every field in file order. Multi-component
+fields get one line per component with zero-based indexes. An all-NaN
+component reports `min=n/a max=n/a`. The command validates the full input
+before computing statistics and works with both encodings.
 
 ## Independent PCL validation
 
