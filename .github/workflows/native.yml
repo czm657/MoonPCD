@@ -1,0 +1,33 @@
+name: Native tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned MoonBit
+        run: |
+          moon_home="$RUNNER_TEMP/moonbit"
+          bash tools/install-ci-moonbit.sh "$moon_home"
+          echo "MOON_HOME=$moon_home" >> "$GITHUB_ENV"
+          echo "$moon_home/bin" >> "$GITHUB_PATH"
+      - name: Verify Native build and CLI
+        run: |
+          moon version --all
+          moon fmt --check
+          moon check --target native
+          moon build --target native
+          moon test --target native
+          python3 tools/check_cli.py

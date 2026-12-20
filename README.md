@@ -8,6 +8,8 @@ The current development target is Linux x86-64 Native, including WSL2.
 用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
 核心库只依赖 MoonBit 标准库，运行时无需 PCL、GPU 或传感器。
 
+[中文快速上手与雷达点云工作流](docs/quickstart.zh-CN.md)
+
 ## Try the library
 
 The [centroid example](examples/centroid/main.mbt) is a separate package that
