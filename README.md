@@ -1,10 +1,10 @@
 # MoonPCD
 
-Read, validate and convert PCD 0.7 point clouds in MoonBit. Compute with XYZ
+Read, validate, convert and compare PCD 0.7 point clouds in MoonBit. Compute with XYZ
 while keeping ring numbers, timestamps and multi-component descriptors.
 The current development target is Linux x86-64 Native, including WSL2.
 
-用 MoonBit 读写 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
+用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
 核心库只依赖 MoonBit 标准库，运行时无需 PCL、GPU 或传感器。
 
 ## Try the library
@@ -34,6 +34,22 @@ Point and component indexes start at zero. Errors in file data use one-based
 point numbers. Use `parse_header` for metadata alone and `validate` to check
 both header and payload.
 
+Compare two decoded clouds with `Cloud::compare`. This works with clouds
+created by `from_rows` and with either file encoding.
+
+```moonbit
+let expected = @pcd.decode(source_bytes)
+let actual = @pcd.decode(converted_bytes)
+let result = expected.compare(actual, max_details=5)
+let equal = result.difference_count == 0
+```
+
+`Comparison.details` contains structured `Difference` entries with zero-based
+indexes and the expected value before the actual value. The default is 20
+details. Set `max_details=0` to get counts without retaining any entries.
+`points_compared` indicates whether the point counts and ordered declarations
+allowed a point-by-point comparison.
+
 ## Build, test and run the CLI
 
 Tested with MoonBit v1.0.0-rc2 on Linux. From the module root run
@@ -49,8 +65,43 @@ moon run cmd/moonpcd --target native -- convert testdata/mixed_ascii.pcd _build/
 ```
 
 `convert` requires a new destination path and refuses to replace existing files.
-Exit codes are 0 for success, 1 for usage or file errors, 2 for invalid data
-and 3 for unsupported features or resource limits.
+
+### Verify a conversion with `diff`
+
+```sh
+_build/native/debug/build/cmd/moonpcd/moonpcd.exe diff testdata/mixed_binary.pcd testdata/mixed_ascii.pcd
+_build/native/debug/build/cmd/moonpcd/moonpcd.exe diff testdata/mixed_binary.pcd testdata/changed.pcd --limit 5
+```
+
+The first comparison prints `equal: 4 points` and exits with 0. The second
+prints the changed ring number and exits with 4.
+
+```text
+point 2 ring: expected 7, actual 6
+differences: 1 (shown 1)
+```
+
+`diff` validates both inputs and compares dimensions, the seven viewpoint
+values, field names, types, counts and order, and each point component in
+record order. It ignores encoding, header spelling and whitespace. Finite
+floating values are compared bit for bit, including signed zero. NaNs at the
+same component compare equal, regardless of sign or payload. If point counts
+or ordered field declarations differ, the comparison reports metadata and
+declaration differences and skips point values.
+
+The command prints up to 20 differences by default. Use `--limit N` to change
+the limit or `--limit 0` for a summary. The total always counts every
+comparable difference. Point numbers and field declaration positions start
+at one. Component and viewpoint indexes start at zero. Results go to stdout,
+and input errors go to stderr with the failing path.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success, or equal clouds for `diff` |
+| 1 | Usage or file error |
+| 2 | Invalid PCD data |
+| 3 | Unsupported feature or resource limit |
+| 4 | Both inputs are valid and `diff` found differences |
 
 ## Independent PCL validation
 

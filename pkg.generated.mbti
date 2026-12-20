@@ -33,8 +33,23 @@ pub struct Cloud {
   meta : Metadata
   // private fields
 }
+pub fn Cloud::compare(Self, Self, max_details? : Int32) -> Comparison
 pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
 pub fn Cloud::records(Self) -> BytesView
+
+pub struct Comparison {
+  difference_count : Int32
+  details : ArrayView[Difference]
+  points_compared : Bool
+}
+
+#derive(@debug.Debug)
+pub(all) enum Difference {
+  Shape((Int32, Int32), (Int32, Int32))
+  Viewpoint(Int32, Double, Double)
+  FieldDeclaration(Int32, Field?, Field?)
+  Component(Int32, Field, Int32, Value, Value)
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Encoding {

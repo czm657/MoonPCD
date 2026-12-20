@@ -62,16 +62,12 @@ async test "strict binary payload lengths" {
 async test "structural validity does not imply matching values" {
   let a = decode(@fs.read_binary("testdata/mixed_binary.pcd"))
   let b = decode(@fs.read_binary("testdata/changed.pcd"))
-  let differences = []
-  for p in 0..<a.meta.points {
-    for f in a.meta.layout.fields() {
-      for k in 0..<f.count {
-        if a.get(p, f.name, component=k) != b.get(p, f.name, component=k) {
-          differences.push((p, f.name, k))
-        }
-      }
-    }
+  let result = a.compare(b)
+  assert_true(result.points_compared)
+  assert_eq(result.difference_count, 1)
+  assert_eq(result.details.length(), 1)
+  guard result.details[0] is Component(1, field, 0, Unsigned(7U), Unsigned(6U)) else {
+    fail("expected only point index 1 ring 7 -> 6")
   }
-  assert_eq(differences, [(1, "ring", 0)])
-  assert_eq(b.get(1, "ring"), Unsigned(6U))
+  assert_eq(field.name, "ring")
 }

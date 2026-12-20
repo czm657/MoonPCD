@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]"
 }
 
 ///|
@@ -73,6 +73,9 @@ async fn execute(args : Array[String]) -> Unit {
       save_new(dest, output)
       println("\{dest}: wrote \{c.meta.points} points (\{mode})")
     }
+    [_, "diff", expected, actual] => run_diff(expected, actual, 20)
+    [_, "diff", expected, actual, "--limit", limit] =>
+      run_diff(expected, actual, parse_diff_limit(limit))
     [_, "--help"] | [_, "-h"] => println(usage())
     _ => {
       eprintln(usage())
@@ -82,10 +85,8 @@ async fn execute(args : Array[String]) -> Unit {
 }
 
 ///|
-async fn main {
-  let args = @env.args()
-  let path = if args.length() >= 3 { args[2] } else { "moonpcd" }
-  execute(args) catch {
+fn[A] exit_with_error(path : String, error : Error) -> A {
+  match error {
     @pcd.Invalid(msg) => {
       eprintln("\{path}: \{msg}")
       @env.exit(2)
@@ -98,5 +99,14 @@ async fn main {
       eprintln("\{path}: \{err}")
       @env.exit(1)
     }
+  }
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  let path = if args.length() >= 3 { args[2] } else { "moonpcd" }
+  execute(args) catch {
+    err => exit_with_error(path, err)
   }
 }

@@ -69,7 +69,7 @@ fn write_header(meta : Metadata, encoding : Encoding) -> Bytes raise PcdError {
   let sizes = fields.iter().map(f => f.scalar.size().to_string()).join(" ")
   let types = fields.iter().map(f => scalar_code(f.scalar)).join(" ")
   let counts = fields.iter().map(f => f.count.to_string()).join(" ")
-  let pose = meta.viewpoint().iter().map(x => x.to_string()).join(" ")
+  let pose = meta.viewpoint().iter().map(decimal).join(" ")
   let mode = match encoding {
     Binary => "binary"
     Ascii => "ascii"
