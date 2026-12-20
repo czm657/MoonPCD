@@ -55,6 +55,17 @@ fn load_value(data : BytesView, pos : Int32, scalar : Scalar) -> Value {
 }
 
 ///|
+/// Widen a component exactly for numeric operations across scalar types.
+fn load_numeric(data : BytesView, pos : Int32, scalar : Scalar) -> Double {
+  match load_value(data, pos, scalar) {
+    Signed(x) => x.to_double()
+    Unsigned(x) => x.to_double()
+    Single(x) => x.to_double()
+    Real(x) => x
+  }
+}
+
+///|
 /// Look up a zero-based point and component, leaving the full cloud intact.
 pub fn Cloud::get(
   self : Cloud,

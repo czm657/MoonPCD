@@ -40,13 +40,11 @@ pub fn Cloud::field_stats(
   for point in 0..<self.meta.points {
     let start = point * self.meta.layout.stride + field.offset
     for component, range in ranges {
-      let value = match
-        load_value(self.data, start + component * size, field.scalar) {
-        Signed(x) => x.to_double()
-        Unsigned(x) => x.to_double()
-        Single(x) => x.to_double()
-        Real(x) => x
-      }
+      let value = load_numeric(
+        self.data,
+        start + component * size,
+        field.scalar,
+      )
       if value.is_nan() {
         continue
       }

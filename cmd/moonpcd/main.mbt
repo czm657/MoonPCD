@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
 }
 
 ///|
@@ -63,6 +63,20 @@ async fn read_input(path : String, header_only : Bool) -> Bytes {
 }
 
 ///|
+async fn read_cloud_with_encoding(path : String) -> (@pcd.Cloud, @pcd.Encoding) {
+  let input = read_input(path, false)
+  let mode = @pcd.parse_header(input).encoding
+  (@pcd.decode(input), mode)
+}
+
+///|
+fn box_coordinate(token : String) -> Double raise @pcd.PcdError {
+  @string.parse_double(token) catch {
+    _ => raise @pcd.Invalid("crop: invalid box coordinate '\{token}'")
+  }
+}
+
+///|
 async fn execute(args : Array[String]) -> Unit {
   match args {
     [_, "info", path] => describe(@pcd.parse_header(read_input(path, true)))
@@ -88,9 +102,8 @@ async fn execute(args : Array[String]) -> Unit {
     [_, "diff", expected, actual, "--limit", limit] =>
       run_diff(expected, actual, parse_diff_limit(limit))
     [_, "select", source, dest, .. names] if !names.is_empty() => {
-      let input = read_input(source, false)
-      let mode = @pcd.parse_header(input).encoding
-      let selected = @pcd.decode(input).select_fields(names)
+      let (cloud, mode) = read_cloud_with_encoding(source)
+      let selected = cloud.select_fields(names)
       save_new(dest, @pcd.encode(selected, mode)) catch {
         err => exit_with_error(dest, err)
       }
@@ -100,6 +113,26 @@ async fn execute(args : Array[String]) -> Unit {
     }
     [_, "stats", source, .. names] =>
       print_stats(@pcd.decode(read_input(source, false)), names)
+    [_, "crop", source, dest, "--box", xmin, ymin, zmin, xmax, ymax, zmax] => {
+      let minimum = (
+        box_coordinate(xmin),
+        box_coordinate(ymin),
+        box_coordinate(zmin),
+      )
+      let maximum = (
+        box_coordinate(xmax),
+        box_coordinate(ymax),
+        box_coordinate(zmax),
+      )
+      let (cloud, mode) = read_cloud_with_encoding(source)
+      let cropped = cloud.crop_box(minimum, maximum)
+      save_new(dest, @pcd.encode(cropped, mode)) catch {
+        err => exit_with_error(dest, err)
+      }
+      println(
+        "\{dest}: kept \{cropped.meta.points} of \{cloud.meta.points} points",
+      )
+    }
     [_, "--help"] | [_, "-h"] => println(usage())
     _ => {
       eprintln(usage())

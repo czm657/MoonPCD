@@ -1,7 +1,7 @@
 # MoonPCD
 
-Read, validate, convert and compare PCD 0.7 point clouds in MoonBit. Compute
-with XYZ or export selected fields such as ring numbers, timestamps and
+Read, validate, convert and compare PCD 0.7 point clouds in MoonBit. Crop by
+XYZ or export selected fields such as ring numbers, timestamps and
 multi-component descriptors.
 The current development target is Linux x86-64 Native, including WSL2.
 
@@ -65,6 +65,10 @@ Use `cloud.field_stats("descriptor")` to get one `ComponentStats` entry
 per descriptor component. It reports finite and NaN counts and optional
 minimum and maximum bounds.
 
+Use `cloud.crop_box((-1.0, 1.0, 2.0), (0.125, 2.0, 3.0))` to keep
+points in an inclusive XYZ box. The two tuples specify the minimum and
+maximum coordinates respectively.
+
 ## Build, test and run the CLI
 
 Tested with MoonBit v1.0.0-rc2 on Linux. From the module root run
@@ -114,7 +118,7 @@ and input errors go to stderr with the failing path.
 | --- | --- |
 | 0 | Success, or equal clouds for `diff` |
 | 1 | Usage or file error |
-| 2 | Invalid PCD data |
+| 2 | Invalid PCD data, field request or box bounds |
 | 3 | Unsupported feature or resource limit |
 | 4 | Both inputs are valid and `diff` found differences |
 
@@ -145,6 +149,22 @@ Omit field names to summarize every field in file order. Multi-component
 fields get one line per component with zero-based indexes. An all-NaN
 component reports `min=n/a max=n/a`. The command validates the full input
 before computing statistics and works with both encodings.
+
+### Crop to an XYZ region
+
+```sh
+moon run cmd/moonpcd --target native -- crop testdata/mixed_binary.pcd _build/region.pcd --box -1 1 2 0.125 2 3
+```
+
+This keeps two of the four sample points. Supply bounds in the order
+`XMIN YMIN ZMIN XMAX YMAX ZMAX`. The box includes its boundary and uses the
+stored coordinates. Each of the `x`, `y` and `z` fields must have a single
+component. Points with any NaN coordinate are skipped.
+
+The output keeps the input encoding, viewpoint, all fields and the retained
+points' relative order. Its height is 1 and its width is the retained point
+count. The destination must be new. A box that selects no points exits
+with code 3 and leaves no output file.
 
 ## Independent PCL validation
 

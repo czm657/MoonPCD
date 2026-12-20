@@ -195,10 +195,58 @@ def check_stats():
         assert run("stats", path).strip() == "v F32 finite=0 nan=2 min=n/a max=n/a"
 
 
+def check_crop():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        box = ("--box", "-1", "1", "2", "0.125", "2", "3")
+        binary_source = DATA / "mixed_binary.pcd"
+        outputs = []
+        for mode in ("ascii", "binary"):
+            source = DATA / f"mixed_{mode}.pcd"
+            dest = folder / f"cropped_{mode}.pcd"
+            assert "kept 2 of 4 points" in run("crop", source, dest, *box)
+            info = run("info", dest)
+            assert f"PCD 0.7 {mode}  2x1  points=2" in info
+            assert "stride=38 components=9" in info and "viewpoint=1 -2 0.5 1 0 0 0" in info
+            outputs.append(dest)
+        assert run("diff", *outputs).strip() == "equal: 2 points"
+        payload_delimiter = b"DATA binary\n"
+        source_records = binary_source.read_bytes().split(payload_delimiter, 1)[1]
+        original_output = outputs[1].read_bytes()
+        output_records = original_output.split(payload_delimiter, 1)[1]
+        assert output_records == source_records[38:76] + source_records[114:152]
+
+        nan_dest = folder / "one_point.pcd"
+        assert "kept 1 of 2 points" in run(
+            "crop", DATA / "reordered_binary.pcd", nan_dest, "--box",
+            "-10", "-10", "-10", "10", "10", "10",
+        )
+        failed = folder / "failed.pcd"
+        assert "no points inside the box" in run(
+            "crop", binary_source, failed, "--box", "99", "99", "99", "100", "100", "100", code=3
+        )
+        assert "minimum" in run(
+            "crop", binary_source, failed, "--box", "1", "1", "2", "0.125", "2", "3", code=2
+        )
+        assert "invalid box coordinate" in run(
+            "crop", binary_source, failed, "--box", "bad", *box[2:], code=2
+        )
+        assert "missing coordinate field x" in run("crop", DATA / "typed_binary.pcd", failed, *box, code=2)
+        run("crop", DATA / "bad_short.pcd", failed, *box, code=2)
+        run("crop", binary_source, failed, *box[:-1], code=1)
+        assert not failed.exists()
+        link = folder / "link.pcd"
+        link.symlink_to(outputs[1])
+        for dest in (binary_source, outputs[1], link):
+            assert run("crop", binary_source, dest, *box, code=1).startswith(f"{dest}: ")
+        assert link.is_symlink() and outputs[1].read_bytes() == original_output
+
+
 if __name__ == "__main__":
     check_inspection()
     check_conversion()
     check_comparison()
     check_selection()
     check_stats()
-    print("CLI inspection, validation, safe conversion, comparison, selection and statistics passed")
+    check_crop()
+    print("CLI inspection, validation, conversion, comparison, selection, statistics and crop passed")
