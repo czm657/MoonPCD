@@ -7,8 +7,7 @@ when loading and saving data. Development targets Linux x86-64 Native, including
 ## Status
 
 The library supports ASCII and little-endian binary I/O, header inspection,
-checked component access and creation from typed rows. Command-line support
-is under development.
+checked component access and creation from typed rows. Use the native CLI to inspect the header or check the entire file.
 
 ## Development
 
@@ -18,6 +17,9 @@ Tested with MoonBit v1.0.0-rc2 on Linux. From the module root run
 moon check --target native
 moon build --target native
 moon test --target native
+python3 tools/check_cli.py
+moon run cmd/moonpcd --target native -- info testdata/mixed_binary.pcd
+moon run cmd/moonpcd --target native -- check testdata/typed_ascii.pcd
 ```
 
 The design follows the [PCL PCD file format](https://pointclouds.org/documentation/tutorials/pcd_file_format.html).

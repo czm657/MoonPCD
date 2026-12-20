@@ -1,0 +1,7 @@
+import {
+  "czm657/moonpcd" @pcd,
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")

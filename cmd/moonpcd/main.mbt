@@ -1,0 +1,88 @@
+///|
+fn usage() -> String {
+  "usage: moonpcd info FILE\n       moonpcd check FILE"
+}
+
+///|
+fn type_label(t : @pcd.Scalar) -> String {
+  match t {
+    I8 => "I8"
+    I16 => "I16"
+    I32 => "I32"
+    U8 => "U8"
+    U16 => "U16"
+    U32 => "U32"
+    F32 => "F32"
+    F64 => "F64"
+  }
+}
+
+///|
+fn describe(h : @pcd.Header) -> Unit {
+  let m = h.meta
+  let mode = match h.encoding {
+    Ascii => "ascii"
+    Binary => "binary"
+  }
+  println("PCD 0.7 \{mode}  \{m.width}x\{m.height}  points=\{m.points}")
+  println(
+    "header_bytes=\{h.data_offset} stride=\{m.layout.stride} components=\{m.layout.components}",
+  )
+  let pose = m.viewpoint().iter().map(v => v.to_string()).join(" ")
+  println("viewpoint=\{pose}")
+  for f in m.layout.fields() {
+    println(
+      "\{f.name} \{type_label(f.scalar)} count=\{f.count} offset=\{f.offset}",
+    )
+  }
+}
+
+///|
+/// Read from a single handle, imposing a hard bound even if the file grows.
+async fn read_input(path : String, header_only : Bool) -> Bytes {
+  guard @fs.kind(path) == Regular else { fail("expected a regular file") }
+  let f = @fs.open(path, mode=ReadOnly)
+  defer f.close()
+  let size = f.size()
+  if header_only && size > 65536L {
+    return f.read_exactly(65537)
+  }
+  guard size <= 134217728L else { raise @pcd.Limit("input exceeds 128 MiB") }
+  f.read_exactly(size.to_int())
+}
+
+///|
+async fn execute(args : Array[String]) -> Unit {
+  match args {
+    [_, "info", path] => describe(@pcd.parse_header(read_input(path, true)))
+    [_, "check", path] => {
+      @pcd.validate(read_input(path, false))
+      println("\{path}: OK")
+    }
+    [_, "--help"] | [_, "-h"] => println(usage())
+    _ => {
+      eprintln(usage())
+      @env.exit(1)
+    }
+  }
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  let path = if args.length() >= 3 { args[2] } else { "moonpcd" }
+  execute(args) catch {
+    @pcd.Invalid(msg) => {
+      eprintln("\{path}: \{msg}")
+      @env.exit(2)
+    }
+    @pcd.Unsupported(msg) | @pcd.Limit(msg) => {
+      eprintln("\{path}: \{msg}")
+      @env.exit(3)
+    }
+    err => {
+      eprintln("\{path}: \{err}")
+      @env.exit(1)
+    }
+  }
+}
