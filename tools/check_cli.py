@@ -1,6 +1,7 @@
 """Black-box CLI contract. Run after moon build --target native."""
 
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -126,8 +127,49 @@ def check_comparison():
         assert detail[-1] == "differences: 24 (shown 20)"
 
 
+def check_selection():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        binary_source = DATA / "mixed_binary.pcd"
+        outputs = []
+        for mode in ("ascii", "binary"):
+            source = DATA / f"mixed_{mode}.pcd"
+            dest = folder / f"selected_{mode}.pcd"
+            assert "4 points, 3 fields" in run("select", source, dest, "ring", "descriptor", "time")
+            info = run("info", dest)
+            assert f"PCD 0.7 {mode}  2x2  points=4" in info
+            assert "stride=22 components=5" in info and "viewpoint=1 -2 0.5 1 0 0 0" in info
+            assert info.splitlines()[-3:] == [
+                "ring U16 count=1 offset=0",
+                "descriptor F32 count=3 offset=2",
+                "time F64 count=1 offset=14",
+            ]
+            outputs.append(dest)
+        assert run("diff", *outputs).strip() == "equal: 4 points"
+        binary_dest = outputs[1]
+        packed = binary_dest.read_bytes().split(b"DATA binary\n", 1)[1]
+        assert list(struct.iter_unpack("<H3fd", packed)) == [
+            (3, 1, 2, 3, 1700000000.125),
+            (7, 4, 5, 6, 1700000000.25),
+            (256, 7, 8, 9, 1700000000.375),
+            (65535, 10, 11, 12, 1700000000.5),
+        ]
+        failed = folder / "failed.pcd"
+        assert "unknown field: Ring" in run("select", binary_source, failed, "Ring", code=2)
+        assert "duplicate field ring" in run("select", binary_source, failed, "ring", "ring", code=2)
+        run("select", DATA / "bad_short.pcd", failed, "ring", code=2)
+        run("select", binary_source, failed, code=1)
+        assert not failed.exists()
+        link = folder / "link.pcd"
+        link.symlink_to(binary_dest)
+        for dest in (binary_source, binary_dest, link):
+            assert run("select", binary_source, dest, "ring", code=1).startswith(f"{dest}: ")
+        assert link.is_symlink() and binary_dest.read_bytes().endswith(packed)
+
+
 if __name__ == "__main__":
     check_inspection()
     check_conversion()
     check_comparison()
-    print("CLI inspection, validation, safe conversion and comparison passed")
+    check_selection()
+    print("CLI inspection, validation, safe conversion, comparison and field selection passed")

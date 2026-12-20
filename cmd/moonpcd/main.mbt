@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary\n       moonpcd diff EXPECTED ACTUAL [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]"
 }
 
 ///|
@@ -76,6 +76,17 @@ async fn execute(args : Array[String]) -> Unit {
     [_, "diff", expected, actual] => run_diff(expected, actual, 20)
     [_, "diff", expected, actual, "--limit", limit] =>
       run_diff(expected, actual, parse_diff_limit(limit))
+    [_, "select", source, dest, .. names] if !names.is_empty() => {
+      let input = read_input(source, false)
+      let mode = @pcd.parse_header(input).encoding
+      let selected = @pcd.decode(input).select_fields(names)
+      save_new(dest, @pcd.encode(selected, mode)) catch {
+        err => exit_with_error(dest, err)
+      }
+      println(
+        "\{dest}: wrote \{selected.meta.points} points, \{names.length()} fields",
+      )
+    }
     [_, "--help"] | [_, "-h"] => println(usage())
     _ => {
       eprintln(usage())

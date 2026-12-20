@@ -36,6 +36,7 @@ pub struct Cloud {
 pub fn Cloud::compare(Self, Self, max_details? : Int32) -> Comparison
 pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
 pub fn Cloud::records(Self) -> BytesView
+pub fn Cloud::select_fields(Self, ArrayView[String]) -> Self raise PcdError
 
 pub struct Comparison {
   difference_count : Int32

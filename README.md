@@ -1,7 +1,8 @@
 # MoonPCD
 
-Read, validate, convert and compare PCD 0.7 point clouds in MoonBit. Compute with XYZ
-while keeping ring numbers, timestamps and multi-component descriptors.
+Read, validate, convert and compare PCD 0.7 point clouds in MoonBit. Compute
+with XYZ or export selected fields such as ring numbers, timestamps and
+multi-component descriptors.
 The current development target is Linux x86-64 Native, including WSL2.
 
 用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
@@ -49,6 +50,16 @@ indexes and the expected value before the actual value. The default is 20
 details. Set `max_details=0` to get counts without retaining any entries.
 `points_compared` indicates whether the point counts and ordered declarations
 allowed a point-by-point comparison.
+
+Use `Cloud::select_fields` to create a cloud with complete fields in the
+requested order. The returned cloud keeps the source dimensions, viewpoint,
+point order and component bits.
+
+```moonbit
+let cloud = @pcd.decode(input_bytes)
+let sensor_fields = cloud.select_fields(["time", "ring", "descriptor"][:])
+let output = @pcd.encode(sensor_fields, Binary)
+```
 
 ## Build, test and run the CLI
 
@@ -102,6 +113,18 @@ and input errors go to stderr with the failing path.
 | 2 | Invalid PCD data |
 | 3 | Unsupported feature or resource limit |
 | 4 | Both inputs are valid and `diff` found differences |
+
+### Export selected fields
+
+```sh
+moon run cmd/moonpcd --target native -- select testdata/mixed_binary.pcd _build/sensors.pcd time ring descriptor
+```
+
+This produces a four-point, organized cloud without XYZ. The file keeps
+`descriptor` as a three-component field. The command keeps the input encoding
+and requires a new destination path. Names are case-sensitive. Missing and
+duplicate names are errors. Binary output
+preserves NaN payloads, and ASCII output preserves NaN positions.
 
 ## Independent PCL validation
 
