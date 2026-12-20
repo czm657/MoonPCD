@@ -20,7 +20,12 @@ moon test --target native
 python3 tools/check_cli.py
 moon run cmd/moonpcd --target native -- info testdata/mixed_binary.pcd
 moon run cmd/moonpcd --target native -- check testdata/typed_ascii.pcd
+moon run cmd/moonpcd --target native -- convert testdata/mixed_ascii.pcd _build/out.pcd --to binary
 ```
+
+`convert` requires a new destination path and refuses to replace existing files.
+Exit codes are 0 for success, 1 for usage or file errors, 2 for invalid data
+and 3 for unsupported features or resource limits.
 
 The design follows the [PCL PCD file format](https://pointclouds.org/documentation/tutorials/pcd_file_format.html).
 The library uses MoonBit core and does not require PCL or a GPU.

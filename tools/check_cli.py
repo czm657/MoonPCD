@@ -3,6 +3,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (
@@ -39,6 +40,34 @@ def check_inspection():
     assert "usage" in run("--help")
 
 
+def check_conversion():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        src = folder / "input.pcd"
+        orig = (DATA / "mixed_ascii.pcd").read_bytes()
+        src.write_bytes(orig)
+        binary = folder / "output.pcd"
+        text = folder / "back.pcd"
+        run("convert", src, binary, "--to", "binary")
+        expected = (DATA / "mixed_binary.pcd").read_bytes().split(b"DATA binary\n", 1)[1]
+        assert binary.read_bytes().split(b"DATA binary\n", 1)[1] == expected
+        run("convert", binary, text, "--to", "ascii")
+        assert "1700000000.125" in text.read_text()
+        run("check", text)
+        link = folder / "alias.pcd"
+        link.symlink_to(src)
+        original_output = binary.read_bytes()
+        for dest in (src, binary, link):
+            run("convert", src, dest, "--to", "binary", code=1)
+        assert src.read_bytes() == orig and link.is_symlink()
+        assert binary.read_bytes() == original_output
+        invalid = folder / "invalid.pcd"
+        run("convert", src, invalid, "--to", "compressed", code=1)
+        run("convert", DATA / "bad_short.pcd", invalid, "--to", "ascii", code=2)
+        assert not invalid.exists()
+
+
 if __name__ == "__main__":
     check_inspection()
-    print("CLI inspection and validation passed")
+    check_conversion()
+    print("CLI inspection, validation and safe conversion passed")

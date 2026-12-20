@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary"
 }
 
 ///|
@@ -58,6 +58,20 @@ async fn execute(args : Array[String]) -> Unit {
     [_, "check", path] => {
       @pcd.validate(read_input(path, false))
       println("\{path}: OK")
+    }
+    [_, "convert", source, dest, "--to", mode] => {
+      let format : @pcd.Encoding = match mode {
+        "ascii" => Ascii
+        "binary" => Binary
+        _ => {
+          eprintln(usage())
+          @env.exit(1)
+        }
+      }
+      let c = @pcd.decode(read_input(source, false))
+      let output = @pcd.encode(c, format)
+      save_new(dest, output)
+      println("\{dest}: wrote \{c.meta.points} points (\{mode})")
     }
     [_, "--help"] | [_, "-h"] => println(usage())
     _ => {
