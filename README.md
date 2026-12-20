@@ -204,6 +204,11 @@ distinct records, PCL 1.14.0 read MoonPCD's compressed output but failed
 to write compressed output itself. It wrote the four-, eight- and
 32-record variants and read MoonPCD's corresponding outputs.
 
+## Benchmark
+
+See the [reproducible benchmark](docs/benchmark.md) for all three encodings
+at 100,000 and 1,000,000 points.
+
 ## Compatibility
 
 | Area | Supported behavior |
