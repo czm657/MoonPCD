@@ -1,0 +1,102 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "czm657/moonpcd"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode(Bytes) -> Cloud raise PcdError
+
+pub fn encode(Cloud, Encoding) -> Bytes raise PcdError
+
+pub fn from_rows(Metadata, Array[Array[Value]]) -> Cloud raise PcdError
+
+pub fn layout(Array[(String, Scalar, Int32)]) -> Layout raise PcdError
+
+pub fn metadata(Layout, Int32, Int32, viewpoint? : Array[Double]) -> Metadata raise PcdError
+
+pub fn parse_header(Bytes) -> Header raise PcdError
+
+pub fn validate(Bytes) -> Unit raise PcdError
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror PcdError {
+  Invalid(String)
+  Unsupported(String)
+  Limit(String)
+}
+
+// Types and methods
+pub struct Cloud {
+  meta : Metadata
+  // private fields
+}
+pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
+pub fn Cloud::records(Self) -> BytesView
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Encoding {
+  Ascii
+  Binary
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Field {
+  name : String
+  scalar : Scalar
+  count : Int32
+  offset : Int32
+}
+
+#derive(@debug.Debug)
+pub struct Header {
+  meta : Metadata
+  encoding : Encoding
+  data_offset : Int32
+}
+
+#derive(@debug.Debug)
+pub struct Layout {
+  stride : Int32
+  components : Int32
+  // private fields
+}
+pub fn Layout::field(Self, String) -> Field?
+pub fn Layout::fields(Self) -> ArrayView[Field]
+
+#derive(@debug.Debug)
+pub struct Metadata {
+  layout : Layout
+  width : Int32
+  height : Int32
+  points : Int32
+  // private fields
+}
+pub fn Metadata::viewpoint(Self) -> ArrayView[Double]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Scalar {
+  I8
+  I16
+  I32
+  U8
+  U16
+  U32
+  F32
+  F64
+}
+pub fn Scalar::size(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Value {
+  Signed(Int32)
+  Unsigned(UInt32)
+  Single(Float)
+  Real(Double)
+}
+
+// Type aliases
+
+// Traits
