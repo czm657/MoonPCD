@@ -6,8 +6,9 @@ when loading and saving data. Development targets Linux x86-64 Native, including
 
 ## Status
 
-The typed layout builder validates packed, variable-width point records.
-File codecs and the command-line interface are under development.
+The library supports header parsing, typed component access and packed binary
+I/O. It can also build a cloud from custom fields and rows. The ASCII codec
+and the command-line interface are under development.
 
 ## Development
 
