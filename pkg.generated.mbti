@@ -65,6 +65,7 @@ pub(all) enum Difference {
 pub(all) enum Encoding {
   Ascii
   Binary
+  BinaryCompressed
 }
 
 #derive(Eq, @debug.Debug)

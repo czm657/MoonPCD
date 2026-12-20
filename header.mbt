@@ -1,9 +1,10 @@
 ///|
-/// The two uncompressed PCD 0.7 storage modes.
+/// PCD 0.7 storage modes.
 #derive(Eq, @debug.Debug)
 pub(all) enum Encoding {
   Ascii
   Binary
+  BinaryCompressed
 }
 
 ///|
@@ -179,6 +180,7 @@ fn parse_lines(
   let encoding = match take("DATA", 1)[1] {
     "binary" => Binary
     "ascii" => Ascii
+    "binary_compressed" => BinaryCompressed
     other => raise Unsupported("UnsupportedEncoding: \{other}")
   }
   { meta, encoding, data_offset: offset, }

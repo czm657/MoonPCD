@@ -34,7 +34,8 @@ def check_inspection():
     assert "expected 152 bytes, got 151" in run("check", DATA / "bad_short.pcd", code=2)
     for path in sorted(DATA.glob("*.pcd")):
         if path.name == "compressed_header.pcd":
-            assert "UnsupportedEncoding" in run("check", path, code=3)
+            assert "binary_compressed" in run("info", path)
+            assert "expected 8 compressed size bytes" in run("check", path, code=2)
         elif path.name.startswith("bad_") or path.name == "padding.pcd":
             run("check", path, code=2)
         else:
@@ -95,7 +96,7 @@ def check_comparison():
     for name, code, message in (
         ("bad_short.pcd", 2, "TruncatedPayload"),
         ("bad_ascii_row.pcd", 2, "RowArity"),
-        ("compressed_header.pcd", 3, "UnsupportedEncoding"),
+        ("compressed_header.pcd", 2, "TruncatedPayload"),
         ("missing.pcd", 1, ""),
     ):
         bad_input = DATA / name
@@ -242,6 +243,31 @@ def check_crop():
         assert link.is_symlink() and outputs[1].read_bytes() == original_output
 
 
+def check_compressed_input():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        packed = (DATA / "mixed_binary.pcd").read_bytes().split(b"DATA binary\n", 1)[1]
+        # Independent field-major layout for the documented mixed fixture.
+        planes = b"".join(
+            packed[point * 38 + offset:point * 38 + offset + width]
+            for offset, width in ((0, 4), (4, 4), (8, 4), (12, 4), (16, 2), (18, 8), (26, 12))
+            for point in range(4)
+        )
+        blocks = [planes[start:start + 32] for start in range(0, len(planes), 32)]
+        stream = b"".join(bytes([len(block) - 1]) + block for block in blocks)
+        source = folder / "literal_blocks.pcd"
+        header = (DATA / "compressed_header.pcd").read_bytes()
+        source.write_bytes(header + struct.pack("<II", len(stream), len(planes)) + stream)
+        assert "OK" in run("check", source)
+        assert run("diff", DATA / "mixed_binary.pcd", source).strip() == "equal: 4 points"
+        dest = folder / "decoded.pcd"
+        run("convert", source, dest, "--to", "binary")
+        assert dest.read_bytes().split(b"DATA binary\n", 1)[1] == packed
+        bad = folder / "corrupt.pcd"
+        bad.write_bytes(header + struct.pack("<II", 2, len(planes)) + b"\x20\x00")
+        assert "LZF byte 0" in run("check", bad, code=2)
+
+
 if __name__ == "__main__":
     check_inspection()
     check_conversion()
@@ -249,4 +275,5 @@ if __name__ == "__main__":
     check_selection()
     check_stats()
     check_crop()
+    check_compressed_input()
     print("CLI inspection, validation, conversion, comparison, selection, statistics and crop passed")

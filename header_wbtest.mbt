@@ -29,12 +29,16 @@ test "minimal .7 header and optional pose" {
 }
 
 ///|
-async test "malformed declarations and unsupported compression" {
-  for file in ["bad_field_arity", "bad_count", "bad_shape", "compressed_header"] {
+async test "malformed declarations and header-only compressed input" {
+  for file in ["bad_field_arity", "bad_count", "bad_shape"] {
     let bytes = @fs.read_binary("testdata/\{file}.pcd")
     let result = Some(parse_header(bytes)) catch { _ => None }
     assert_true(result is None)
   }
+  let compressed = @fs.read_binary("testdata/compressed_header.pcd")
+  let header = parse_header(compressed)
+  assert_eq(header.encoding, BinaryCompressed)
+  assert_eq(header.data_offset, compressed.length())
 }
 
 ///|

@@ -129,6 +129,7 @@ pub fn decode(data : Bytes) -> Cloud raise PcdError {
   match h.encoding {
     Binary => decode_binary(h.meta, data[h.data_offset:])
     Ascii => decode_ascii(h.meta, data[h.data_offset:])
+    BinaryCompressed => decode_compressed(h.meta, data[h.data_offset:])
   }
 }
 

@@ -199,14 +199,19 @@ NaNs are compared by position. This evidence covers the listed cases only.
 | --- | --- |
 | Layout | PCD .7 or 0.7, ordered declarations, LF or CRLF, optional COUNT and VIEWPOINT |
 | Fields | Signed and unsigned 8/16/32-bit integers, Float32 and Float64, positive COUNT. Names are case-sensitive printable ASCII tokens without #, up to 128 bytes |
-| Data | One point per nonempty ASCII row or tightly packed little-endian binary. Trailing binary bytes are rejected |
+| Data | One point per nonempty ASCII row, tightly packed little-endian binary, or LZF `binary_compressed` input. Trailing binary bytes are rejected |
 | Precision | Finite floating values preserve signed zero. Binary retains NaN payloads. ASCII preserves NaN positions. Headers and decimal spellings may be normalized |
 | Limits | 64 KiB header, 256 fields, 4096 components per point, 64 MiB packed records, 128 MiB file input/output, 1 MiB ASCII row, 128-byte ASCII value |
 
 This early version rejects empty clouds, explicit padding fields, infinity,
-packed Float32 rgb/rgba, 64-bit integers and compressed payloads. Binary data
+and packed Float32 rgb/rgba or 64-bit integers. Binary data
 must use little-endian byte order. There is no automatic endianness detection.
 The CLI handles regular files. An `info` result alone does not validate records.
 
 The design follows the [PCL PCD file format](https://pointclouds.org/documentation/tutorials/pcd_file_format.html).
+The compressed reader uses an independent MoonBit implementation of the
+[raw LZF block format](https://docs.racket-lang.org/lzf/index.html#%28part._.Wire_format%29).
+It verifies the two size words against the file length and validated layout,
+then repacks the field planes into point records. Writing compressed data
+is currently unsupported.
 The library uses MoonBit core and does not require PCL or a GPU.

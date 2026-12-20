@@ -34,6 +34,7 @@ fn describe(h : @pcd.Header) -> Unit {
   let mode = match h.encoding {
     Ascii => "ascii"
     Binary => "binary"
+    BinaryCompressed => "binary_compressed"
   }
   println("PCD 0.7 \{mode}  \{m.width}x\{m.height}  points=\{m.points}")
   println(

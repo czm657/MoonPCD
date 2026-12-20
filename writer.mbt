@@ -73,6 +73,7 @@ fn write_header(meta : Metadata, encoding : Encoding) -> Bytes raise PcdError {
   let mode = match encoding {
     Binary => "binary"
     Ascii => "ascii"
+    BinaryCompressed => "binary_compressed"
   }
   let text = [
       "VERSION 0.7",
@@ -108,5 +109,6 @@ pub fn encode(cloud : Cloud, mode : Encoding) -> Bytes raise PcdError {
       out.to_bytes()
     }
     Ascii => encode_ascii(cloud, header)
+    BinaryCompressed => raise Unsupported("writing binary_compressed")
   }
 }
