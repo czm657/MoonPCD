@@ -117,7 +117,7 @@ pub fn decode(data : Bytes) -> Cloud raise PcdError {
   let h = parse_header(data)
   match h.encoding {
     Binary => decode_binary(h.meta, data[h.data_offset:])
-    Ascii => raise Unsupported("ASCII decoding not yet implemented")
+    Ascii => decode_ascii(h.meta, data[h.data_offset:])
   }
 }
 
