@@ -1,0 +1,65 @@
+///|
+fn assert_component(x : Value, y : Value) -> Unit raise {
+  match (x, y) {
+    (Single(i), Single(j)) if i.is_nan() && j.is_nan() => ()
+    (Real(i), Real(j)) if i.is_nan() && j.is_nan() => ()
+    (Single(i), Single(j)) =>
+      assert_eq(i.reinterpret_as_uint(), j.reinterpret_as_uint())
+    (Real(i), Real(j)) =>
+      assert_eq(i.reinterpret_as_uint64(), j.reinterpret_as_uint64())
+    _ => assert_eq(x, y)
+  }
+}
+
+///|
+async test "four schemas by two input modes by two output modes" {
+  for schema in ["xyz", "mixed", "typed", "reordered"] {
+    let reference = decode(@fs.read_binary("testdata/\{schema}_binary.pcd"))
+    for source in ["ascii", "binary"] {
+      let src = decode(@fs.read_binary("testdata/\{schema}_\{source}.pcd"))
+      for dest in [Binary, Ascii] {
+        let encoded = encode(src, dest)
+        assert_eq(parse_header(encoded).encoding, dest)
+        let r = decode(encoded)
+        assert_eq(
+          (r.meta.width, r.meta.height),
+          (reference.meta.width, reference.meta.height),
+        )
+        assert_eq(
+          r.meta.viewpoint().to_owned(),
+          reference.meta.viewpoint().to_owned(),
+        )
+        assert_eq(
+          r.meta.layout.fields().to_owned(),
+          reference.meta.layout.fields().to_owned(),
+        )
+        for p in 0..<r.meta.points {
+          for f in r.meta.layout.fields() {
+            for k in 0..<f.count {
+              assert_component(
+                r.get(p, f.name, component=k),
+                reference.get(p, f.name, component=k),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "signed zeros, adjacent doubles, tiny numbers and NaN survive text" {
+  let meta = metadata(layout([("v", F32, 1), ("t", F64, 1)]), 4, 1)
+  let rows : Array[Array[Value]] = [
+    [Single(-0.0F), Real(-0.0)],
+    [Single(Float::reinterpret_from_int(1)), Real(1UL.reinterpret_as_double())],
+    [Single(0.1F), Real(1.0000000000000002)],
+    [Single(-1.0F), Real(@double.not_a_number)],
+  ]
+  let c = decode(encode(from_rows(meta, rows), Ascii))
+  for p, row in rows {
+    assert_component(c.get(p, "v"), row[0])
+    assert_component(c.get(p, "t"), row[1])
+  }
+}

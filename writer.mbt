@@ -107,6 +107,6 @@ pub fn encode(cloud : Cloud, mode : Encoding) -> Bytes raise PcdError {
       out.write_bytesview(cloud.data)
       out.to_bytes()
     }
-    Ascii => raise Unsupported("ASCII encoding not yet implemented")
+    Ascii => encode_ascii(cloud, header)
   }
 }
