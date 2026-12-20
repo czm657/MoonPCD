@@ -300,6 +300,41 @@ def check_compressed_output():
         assert "ring U16 finite=2 nan=0 min=7 max=65535" in run("stats", cropped, "ring")
 
 
+def check_named_comparison():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        expected = folder / "expected.pcd"
+        source = DATA / "mixed_binary.pcd"
+        run("convert", source, expected, "--to", "binary_compressed")
+        order = ("ring", "x", "y", "z", "intensity", "time", "descriptor")
+        reordered = folder / "reordered.pcd"
+        run("select", expected, reordered, *order)
+        assert "point values skipped" in run("diff", expected, reordered, code=4)
+        assert run("diff", expected, reordered, "--by-name").strip() == "equal: 4 points"
+
+        changed = folder / "changed.pcd"
+        shifted = folder / "shifted.pcd"
+        run("convert", DATA / "changed.pcd", changed, "--to", "binary_compressed")
+        run("select", changed, shifted, *order)
+        assert "point values skipped" in run("diff", expected, shifted, code=4)
+        assert run("diff", expected, shifted, "--by-name", "--limit", "1", code=4).splitlines() == [
+            "point 2 ring: expected 7, actual 6",
+            "differences: 1 (shown 1)",
+        ]
+        assert run("diff", expected, shifted, "--limit", "0", "--by-name", code=4).strip() == (
+            "differences: 1 (shown 0)"
+        )
+        run("diff", expected, shifted, "--by-name", "--by-name", code=1)
+
+        missing = folder / "missing-field.pcd"
+        run("select", expected, missing, *order[:-1])
+        report = run("diff", expected, missing, "--by-name", code=4)
+        assert "expected descriptor F32 count=3, actual <absent>" in report
+        assert "point values skipped" in report
+        reverse = run("diff", missing, expected, "--by-name", code=4)
+        assert "expected <absent>, actual descriptor F32 count=3" in reverse
+
+
 if __name__ == "__main__":
     check_inspection()
     check_conversion()
@@ -309,4 +344,5 @@ if __name__ == "__main__":
     check_crop()
     check_compressed_input()
     check_compressed_output()
+    check_named_comparison()
     print("CLI inspection, validation, conversion, comparison, selection, statistics, crop and compression passed")

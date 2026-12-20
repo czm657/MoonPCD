@@ -1,7 +1,8 @@
 ///|
 /// Differences are ordered by shape, viewpoint, field declarations, then
 /// point, field and component. Each entry gives the expected value first.
-/// All indexes are zero-based.
+/// All indexes are zero-based. With named comparison, a declaration index
+/// is from the expected cloud when present and from the actual cloud otherwise.
 #derive(@debug.Debug)
 pub(all) enum Difference {
   Shape((Int32, Int32), (Int32, Int32))
@@ -12,7 +13,7 @@ pub(all) enum Difference {
 
 ///|
 /// The count includes differences omitted from details. points_compared is
-/// false if the point counts or ordered field declarations differ.
+/// false if point counts or the requested field declarations do not match.
 pub struct Comparison {
   difference_count : Int32
   details : ArrayView[Difference]
@@ -37,10 +38,12 @@ fn same_component(expected : Value, actual : Value) -> Bool {
 /// Finite floating values are compared bitwise, including signed zero.
 /// NaNs match at the same component regardless of payload or sign.
 /// A nonpositive max_details retains no details but still counts all differences.
+/// Set by_name to ignore field order while checking names, types and counts.
 pub fn Cloud::compare(
   self : Cloud,
   actual : Cloud,
   max_details~ : Int32 = 20,
+  by_name~ : Bool = false,
 ) -> Comparison {
   let expected_meta = self.meta
   let actual_meta = actual.meta
@@ -67,36 +70,60 @@ pub fn Cloud::compare(
   }
   let expected_fields = expected_meta.layout.fields()
   let actual_fields = actual_meta.layout.fields()
-  let mut same_fields = true
-  for i in 0..<expected_fields.length().max(actual_fields.length()) {
+  let pairs : Array[(Field, Field)] = []
+  let mut same_offsets = true
+  let slots = if by_name {
+    expected_fields.length()
+  } else {
+    expected_fields.length().max(actual_fields.length())
+  }
+  for i in 0..<slots {
     let x = expected_fields.get(i)
-    let y = actual_fields.get(i)
+    let y = if by_name {
+      actual_meta.layout.field(expected_fields[i].name)
+    } else {
+      actual_fields.get(i)
+    }
     // Offsets are derived from preceding declarations and aren't compared here.
     if x is Some(a) &&
       y is Some(b) &&
       (a.name, a.scalar, a.count) == (b.name, b.scalar, b.count) {
+      pairs.push((a, b))
+      same_offsets = same_offsets && a.offset == b.offset
       continue
     }
-    same_fields = false
     difference_count += 1
     if details.length() < max_details {
       details.push(FieldDeclaration(i, x, y))
     }
   }
-  let points_compared = same_fields &&
+  if by_name {
+    for i, field in actual_fields {
+      if expected_meta.layout.field(field.name) is None {
+        difference_count += 1
+        if details.length() < max_details {
+          details.push(FieldDeclaration(i, None, Some(field)))
+        }
+      }
+    }
+  }
+  let points_compared = pairs.length() == expected_fields.length() &&
+    pairs.length() == actual_fields.length() &&
     expected_meta.points == actual_meta.points
-  if points_compared && self.data != actual.data {
+  if points_compared && (!same_offsets || self.data != actual.data) {
     for point in 0..<expected_meta.points {
+      // Compatible declarations have the same stride even after reordering.
       let base = point * expected_meta.layout.stride
-      for field in expected_fields {
-        for component in 0..<field.count {
-          let offset = base + field.offset + component * field.scalar.size()
-          let x = load_value(self.data, offset, field.scalar)
-          let y = load_value(actual.data, offset, field.scalar)
+      for (expected_field, actual_field) in pairs {
+        let scalar = expected_field.scalar
+        for component in 0..<expected_field.count {
+          let start = base + component * scalar.size()
+          let x = load_value(self.data, start + expected_field.offset, scalar)
+          let y = load_value(actual.data, start + actual_field.offset, scalar)
           if !same_component(x, y) {
             difference_count += 1
             if details.length() < max_details {
-              details.push(Component(point, field, component, x, y))
+              details.push(Component(point, expected_field, component, x, y))
             }
           }
         }

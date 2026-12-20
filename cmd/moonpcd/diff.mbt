@@ -53,11 +53,22 @@ async fn read_diff_input(path : String) -> @pcd.Cloud {
 async fn run_diff(
   expected_path : String,
   actual_path : String,
-  limit : Int32,
+  options : ArrayView[String],
 ) -> Unit {
+  let (by_name, limit) = match options {
+    [] => (false, 20)
+    ["--by-name"] => (true, 20)
+    ["--limit", limit] => (false, parse_diff_limit(limit))
+    ["--by-name", "--limit", limit] | ["--limit", limit, "--by-name"] =>
+      (true, parse_diff_limit(limit))
+    _ => {
+      eprintln(usage())
+      @env.exit(1)
+    }
+  }
   let expected = read_diff_input(expected_path)
   let actual = read_diff_input(actual_path)
-  let result = expected.compare(actual, max_details=limit)
+  let result = expected.compare(actual, max_details=limit, by_name~)
   if result.difference_count == 0 {
     println("equal: \{expected.meta.points} points")
     return

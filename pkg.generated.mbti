@@ -33,7 +33,7 @@ pub struct Cloud {
   meta : Metadata
   // private fields
 }
-pub fn Cloud::compare(Self, Self, max_details? : Int32) -> Comparison
+pub fn Cloud::compare(Self, Self, max_details? : Int32, by_name? : Bool) -> Comparison
 pub fn Cloud::crop_box(Self, (Double, Double, Double), (Double, Double, Double)) -> Self raise PcdError
 pub fn Cloud::field_stats(Self, String) -> ArrayView[ComponentStats] raise PcdError
 pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError

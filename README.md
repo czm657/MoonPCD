@@ -50,8 +50,9 @@ let equal = result.difference_count == 0
 `Comparison.details` contains structured `Difference` entries with zero-based
 indexes and the expected value before the actual value. The default is 20
 details. Set `max_details=0` to get counts without retaining any entries.
-`points_compared` indicates whether the point counts and ordered declarations
-allowed a point-by-point comparison.
+`points_compared` indicates whether the point counts and field declarations
+allowed a point-by-point comparison. Set `by_name=true` to align fields by
+name even when their declarations are reordered.
 
 Use `Cloud::select_fields` to create a cloud with complete fields in the
 requested order. The returned cloud keeps the source dimensions, viewpoint,
@@ -115,6 +116,20 @@ floating values are compared bit for bit, including signed zero. NaNs at the
 same component compare equal, regardless of sign or payload. If point counts
 or ordered field declarations differ, the comparison reports metadata and
 declaration differences and skips point values.
+
+Use `--by-name` when another tool has reordered fields. The comparison aligns
+case-sensitive names and requires matching types and component counts. It
+reports missing, additional and incompatible declarations. If any declaration
+is incompatible, point values are skipped. Dimensions, viewpoint and point
+order are compared as usual.
+
+```sh
+moon run cmd/moonpcd --target native -- select testdata/changed.pcd _build/changed-reordered.pcd ring x y z intensity time descriptor
+moon run cmd/moonpcd --target native -- convert _build/changed-reordered.pcd _build/changed-compressed.pcd --to binary_compressed
+_build/native/debug/build/cmd/moonpcd/moonpcd.exe diff testdata/mixed_binary.pcd _build/changed-compressed.pcd --by-name --limit 5
+```
+
+This isolates the same ring change at point 2 after reordering and compression.
 
 The command prints up to 20 differences by default. Use `--limit N` to change
 the limit or `--limit 0` for a summary. The total always counts every

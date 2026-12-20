@@ -111,3 +111,57 @@ test "both encodings preserve signed zero in the viewpoint" {
     assert_eq(expected.compare(actual).difference_count, 0)
   }
 }
+
+///|
+test "named comparison must use offsets even when the raw bytes are equal" {
+  let expected = from_rows(
+    metadata(layout([("a", U8, 1), ("b", U8, 1)]), 1, 1),
+    [[Unsigned(7U), Unsigned(6U)]],
+  )
+  let actual = from_rows(metadata(layout([("b", U8, 1), ("a", U8, 1)]), 1, 1), [
+    [Unsigned(7U), Unsigned(6U)],
+  ])
+  assert_eq(expected.records(), actual.records())
+  assert_false(expected.compare(actual).points_compared)
+  let result = expected.compare(actual, by_name=true)
+  assert_true(result.points_compared)
+  assert_eq(result.difference_count, 2)
+  guard result.details[0] is Component(0, field, 0, Unsigned(7U), Unsigned(6U)) else {
+    fail("expected a to differ")
+  }
+  assert_eq(field.name, "a")
+  let reordered = expected.select_fields(["b", "a"][:])
+  assert_eq(expected.compare(reordered, by_name=true).difference_count, 0)
+}
+
+///|
+test "named comparison still reports missing, extra, type and COUNT differences" {
+  let expected = from_rows(
+    metadata(layout([("tag", U8, 1), ("ring", U8, 1), ("v", U8, 2)]), 1, 1),
+    [[Unsigned(1U), Unsigned(2U), Unsigned(3U), Unsigned(4U)]],
+  )
+  let actual = from_rows(
+    metadata(layout([("v", U8, 1), ("tag", I8, 1), ("extra", U8, 1)]), 1, 1),
+    [[Unsigned(3U), Signed(1), Unsigned(2U)]],
+  )
+  let result = expected.compare(actual, by_name=true)
+  assert_false(result.points_compared)
+  assert_eq(result.difference_count, 4)
+  guard result.details[0] is FieldDeclaration(0, Some(tag1), Some(tag2)) else {
+    fail("expected a type mismatch")
+  }
+  assert_eq(
+    (tag1.name, tag1.scalar, tag2.name, tag2.scalar),
+    ("tag", U8, "tag", I8),
+  )
+  assert_true(result.details[1] is FieldDeclaration(1, Some(_), None))
+  guard result.details[2] is FieldDeclaration(2, Some(v1), Some(v2)) else {
+    fail("expected a COUNT mismatch")
+  }
+  assert_eq((v1.name, v1.count, v2.name, v2.count), ("v", 2, "v", 1))
+  assert_true(result.details[3] is FieldDeclaration(2, None, Some(_)))
+  assert_eq(
+    expected.compare(actual, by_name=true, max_details=0).difference_count,
+    4,
+  )
+}
