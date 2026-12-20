@@ -183,7 +183,7 @@ g++ -std=c++17 -O1 tools/pcl_bridge.cpp -o _build/pcl_bridge $(pkg-config --cfla
 python3 tools/check_interop.py
 ```
 
-The offline suite covers four synthetic schemas × two encodings × two
+The offline suite covers four synthetic schemas × three encodings × two
 directions. For a fifth case, download the pinned [PCL bun0 fixture](https://github.com/PointCloudLibrary/pcl/blob/pcl-1.14.0/test/bun0.pcd)
 separately. The script verifies its SHA-256 before use.
 
@@ -192,12 +192,17 @@ curl -fsSL https://raw.githubusercontent.com/PointCloudLibrary/pcl/pcl-1.14.0/te
 python3 tools/check_interop.py --bun _build/bun0.pcd
 ```
 
-All 20 cases passed locally with PCL 1.14.0 and MoonBit v1.0.0-rc2 on
+All 30 cases passed locally with PCL 1.14.0 and MoonBit v1.0.0-rc2 on
 Ubuntu 24.04 x86-64. Each case sends the writer's file through the other
 reader and compares dimensions, viewpoint, schema and individual values
 to the [independent fixtures](testdata/expected.json) or the original bun0
 rows. PCL writes ASCII with 17 significant digits to preserve timestamps.
 NaNs are compared by position. This evidence covers the listed cases only.
+
+In a separate boundary probe with one UInt8 field and one, two or three
+distinct records, PCL 1.14.0 read MoonPCD's compressed output but failed
+to write compressed output itself. It wrote the four-, eight- and
+32-record variants and read MoonPCD's corresponding outputs.
 
 ## Compatibility
 

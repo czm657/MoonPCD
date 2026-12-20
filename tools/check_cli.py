@@ -264,8 +264,18 @@ def check_compressed_input():
         run("convert", source, dest, "--to", "binary")
         assert dest.read_bytes().split(b"DATA binary\n", 1)[1] == packed
         bad = folder / "corrupt.pcd"
-        bad.write_bytes(header + struct.pack("<II", 2, len(planes)) + b"\x20\x00")
-        assert "LZF byte 0" in run("check", bad, code=2)
+        skipped = folder / "must-not-exist.pcd"
+        for body, message in (
+            (struct.pack("<II", 2, len(planes)) + b"\x20\x00", "LZF byte 0"),
+            (struct.pack("<II", len(stream), len(planes) - 1) + stream, "uncompressed size"),
+            (struct.pack("<II", 0xffffffff, len(planes)) + stream, "TruncatedPayload"),
+            (struct.pack("<II", len(stream), len(planes)) + stream + b"\0", "TrailingData"),
+        ):
+            bad.write_bytes(header + body)
+            assert "binary_compressed" in run("info", bad)
+            assert message in run("check", bad, code=2)
+            run("convert", bad, skipped, "--to", "binary", code=2)
+            assert not skipped.exists()
 
 
 def check_compressed_output():

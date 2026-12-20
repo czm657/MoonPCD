@@ -85,21 +85,27 @@ def main():
     def pcl(src, mode, dst):
         subprocess.run([args.pcl, src, mode, dst], check=True, timeout=30)
 
+    modes = ("ascii", "binary", "binary_compressed")
     count = 0
     with tempfile.TemporaryDirectory() as temp:
         for name, ref in refs.items():
             source = args.bun if name == "bun0" else DATA / ref["binary"]
             for writer, reader in [(moon, pcl), (pcl, moon)]:
-                for mode in ("ascii", "binary"):
+                for mode in modes:
                     stem = f"{name}-{writer.__name__}-{reader.__name__}-{mode}"
                     intermediate = Path(temp, stem + ".pcd")
                     result = Path(temp, stem + "-read.pcd")
                     writer(source, mode, intermediate)
-                    assert f"DATA {mode}\n".encode() in intermediate.read_bytes()
+                    header, body = intermediate.read_bytes().split(f"DATA {mode}\n".encode(), 1)
+                    assert b"\nFIELDS " in header
+                    if mode == "binary_compressed":
+                        packed_size, raw_size = struct.unpack_from("<II", body)
+                        assert packed_size == len(body) - 8
+                        assert raw_size == len(ref["rows_flat"]) * ref["bytes_per_point"]
                     reader(intermediate, "binary", result)
                     verify_records(result, ref)
                     count += 1
-            print(name, "OK in both directions and encodings")
+            print(name, "OK in both directions and all three encodings")
     print(count, "interoperability cases passed")
 
 

@@ -24,9 +24,13 @@ int main(int argc, char** argv) {
     // The default eight significant digits would merge adjacent timestamps.
     return writer.writeASCII(argv[3], cloud, origin, rotation, 17) == 0 ? 0 : 3;
   }
-  if (mode != "binary") return 1;
+  if (mode != "binary" && mode != "binary_compressed") return 1;
   std::ofstream out(argv[3], std::ios::binary);
-  if (!out || writer.writeBinary(out, cloud, origin, rotation) != 0) return 3;
+  if (!out) return 3;
+  const int status = mode == "binary"
+      ? writer.writeBinary(out, cloud, origin, rotation)
+      : writer.writeBinaryCompressed(out, cloud, origin, rotation);
+  if (status != 0) return 3;
   out.close();
   return out ? 0 : 3;
 }
