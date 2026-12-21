@@ -28,10 +28,10 @@ def run(*args, code=0):
         return result.stderr
 
 
-def run_batch(*args, code=0):
+def run_batch(*args, code=0, timeout=10):
     result = subprocess.run(
         [CLI, *args, "--jsonl"], capture_output=True, text=True, encoding="utf-8",
-        timeout=10,
+        timeout=timeout,
     )
     assert result.returncode == code and not result.stderr, (args, result)
     *records, summary = map(json.loads, result.stdout.split("\n")[:-1])
