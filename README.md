@@ -145,6 +145,17 @@ and input errors go to stderr with the failing path.
 | 3 | Unsupported feature or resource limit |
 | 4 | Both inputs are valid and `diff` found differences |
 
+### Validate a directory with `check-dir`
+
+`check-dir DIR` recursively validates `.pcd` files (case-insensitive extension)
+in relative path order and continues after individual failures. It reports
+failed entries and a summary. Add `--jsonl` for one record per candidate or
+directory error, followed by a summary with counts and `exit_code`. Directory
+symlinks inside the root are not traversed. A symlink or special file with a
+PCD extension is reported as a read error.
+
+See the [batch validation examples and exit codes](docs/quickstart.zh-CN.md#目录批量校验).
+
 ### Export selected fields
 
 ```sh

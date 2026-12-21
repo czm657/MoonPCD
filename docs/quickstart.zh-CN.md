@@ -52,6 +52,41 @@ source=testdata/mixed_binary.pcd
 "$pcd" select _build/region.pcd _build/radar-fields.pcd x y z ring time
 ```
 
+## 目录批量校验
+
+以下命令把两份合成样例放入带子目录的目录树，然后按相对路径检查。
+
+```sh
+pcd=_build/native/debug/build/cmd/moonpcd/moonpcd.exe
+sample=$(mktemp -d)
+mkdir "$sample/nested"
+cp testdata/mixed_ascii.pcd "$sample/first.pcd"
+cp testdata/mixed_binary.pcd "$sample/nested/second.PCD"
+"$pcd" check-dir "$sample"
+"$pcd" check-dir "$sample" --jsonl
+```
+
+默认输出失败条目和总计。`--jsonl` 在 stdout 按相对路径排序输出每个候选文件
+和扫描错误，最后一行是 `type="summary"`，含统计和 `exit_code`。
+文件的 `status` 为 `ok`、`invalid`、`unsupported` 或 `read_error`。
+读不到目录时，该目录返回 `type="directory"` 和 `status="scan_error"`，
+根目录用 `.` 表示，其他可访问目录继续检查。JSON 会转义文件名中的换行等字符。
+
+扩展名大小写均可，隐藏文件也会检查。扫描不会沿根目录内的符号链接进入子目录，
+以 `.pcd` 结尾的符号链接或特殊文件会记录读取错误。目录名和 PCD 文件名须为
+有效 UTF-8 且不含替代字符 U+FFFD，否则记录扫描错误。每次读一帧，按单文件的
+三种编码规则校验。请在采集或转存写入结束后执行批量校验。
+
+| 退出码 | 目录校验结果 |
+| --- | --- |
+| 0 | 有匹配文件且全部通过 |
+| 1 | 使用错误、目录扫描或读取失败、无匹配文件（`no_matches`） |
+| 2 | PCD 内容无效 |
+| 3 | 格式不支持或超过资源上限 |
+
+同时出现多类失败时，读取或扫描失败优先，其次是不支持或超限，最后是数据无效。
+逐条结果保留各自的状态。
+
 ## 支持范围
 
 - 支持低位在前的紧密排列记录、8/16/32 位整数、Float32、Float64 以及多分量字段。

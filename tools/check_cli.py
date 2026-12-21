@@ -1,6 +1,8 @@
 """Black-box CLI contract. Run after moon build --target native."""
 
 from pathlib import Path
+import json
+import os
 import struct
 import subprocess
 import sys
@@ -24,6 +26,83 @@ def run(*args, code=0):
     else:
         assert result.stderr and not result.stdout, result
         return result.stderr
+
+
+def run_batch(*args, code=0):
+    result = subprocess.run(
+        [CLI, *args, "--jsonl"], capture_output=True, text=True, encoding="utf-8",
+        timeout=10,
+    )
+    assert result.returncode == code and not result.stderr, (args, result)
+    *records, summary = map(json.loads, result.stdout.split("\n")[:-1])
+    paths = [record["path"] for record in records]
+    assert paths == sorted(set(paths), key=lambda path: path.encode("utf-16-be")), records
+    assert summary["type"] == "summary" and summary["exit_code"] == code, summary
+    return {record["path"]: record for record in records}, summary
+
+
+def check_directory_validation():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        records, summary = run_batch("check-dir", root, code=1)
+        assert not records and summary["status"] == "no_matches"
+        records, summary = run_batch("check-dir", root / "missing", code=1)
+        assert records["."]["status"] == "scan_error" and summary["scan_errors"] == 1
+        (root / "nested").mkdir()
+        text_path = 'nested/.中文"\\\n.PCD'
+        (root / text_path).write_bytes((DATA / "mixed_ascii.pcd").read_bytes())
+        binary = (DATA / "mixed_binary.pcd").read_bytes()
+        (root / "z.pcd").write_bytes(binary)
+        run("convert", DATA / "mixed_binary.pcd", root / "compressed.pcd", "--to", "binary_compressed")
+        (root / "ignore.txt").write_bytes(b"invalid")
+        (root / "loop").symlink_to(root, target_is_directory=True)
+        records, summary = run_batch("check-dir", root)
+        assert set(records) == {text_path, "z.pcd", "compressed.pcd"}
+        assert summary["files"] == summary["ok"] == 3
+        assert "files=3 ok=3" in run("check-dir", root)
+        run("check-dir", root, "--jsonl", "--jsonl", code=1)
+
+        (root / "a-truncated.pcd").write_bytes(binary[:-1])
+        records, summary = run_batch("check-dir", root, code=2)
+        assert summary["invalid"] == 1 and summary["ok"] == 3
+        assert "TruncatedPayload" in records["a-truncated.pcd"]["message"]
+        (root / "large.pcd").touch()
+        with (root / "large.pcd").open("r+b") as stream:
+            stream.truncate(128 * 1024 * 1024 + 1)
+        records, summary = run_batch("check-dir", root, code=3)
+        assert summary["unsupported"] == 1 and records["large.pcd"]["status"] == "unsupported"
+        (root / "alias.pcd").symlink_to(root / "missing-target")
+        os.mkfifo(root / "pipe.pcd")
+        blocked = root / "blocked"
+        blocked.mkdir()
+        (blocked / "hidden.pcd").write_bytes(binary)
+        denied = root / "denied.pcd"
+        denied.write_bytes(binary)
+        blocked.chmod(0)
+        denied.chmod(0)
+        can_enter = os.access(blocked, os.X_OK)
+        can_read = os.access(denied, os.R_OK)
+        try:
+            records, summary = run_batch("check-dir", root, code=1)
+            assert summary["read_errors"] == 2 + (not can_read)
+            assert summary["scan_errors"] == (not can_enter)
+            assert summary["ok"] == 3 + can_read + can_enter
+            assert records["alias.pcd"]["status"] == records["pipe.pcd"]["status"] == "read_error"
+            if not can_read:
+                assert records["denied.pcd"]["status"] == "read_error"
+            if not can_enter:
+                assert records["blocked"]["status"] == "scan_error"
+        finally:
+            blocked.chmod(0o700)
+            denied.chmod(0o600)
+
+        encoding_root = root / "encoding"
+        encoding_root.mkdir()
+        with open(os.fsencode(encoding_root) + b"/bad\xff.pcd", "wb") as stream:
+            stream.write(binary)
+        (encoding_root / "bad\ufffd.pcd").write_bytes(binary)
+        records, summary = run_batch("check-dir", encoding_root, code=1)
+        assert "invalid UTF-8" in records["."]["message"] and summary["ok"] == 0
 
 
 def check_inspection():
@@ -345,4 +424,5 @@ if __name__ == "__main__":
     check_compressed_input()
     check_compressed_output()
     check_named_comparison()
-    print("CLI inspection, validation, conversion, comparison, selection, statistics, crop and compression passed")
+    check_directory_validation()
+    print("CLI inspection, validation, conversion, comparison, selection, statistics, crop, compression and directory validation passed")

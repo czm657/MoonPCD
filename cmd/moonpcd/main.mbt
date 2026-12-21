@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--by-name] [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd check-dir DIR [--jsonl]\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--by-name] [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
 }
 
 ///|
@@ -51,8 +51,14 @@ fn describe(h : @pcd.Header) -> Unit {
 
 ///|
 /// Read from a single handle, imposing a hard bound even if the file grows.
-async fn read_input(path : String, header_only : Bool) -> Bytes {
-  guard @fs.kind(path) == Regular else { fail("expected a regular file") }
+async fn read_input(
+  path : String,
+  header_only : Bool,
+  follow_symlink~ : Bool = true,
+) -> Bytes {
+  guard @fs.kind(path, follow_symlink~) == Regular else {
+    fail("expected a regular file")
+  }
   let f = @fs.open(path, mode=ReadOnly)
   defer f.close()
   let size = f.size()
@@ -85,6 +91,8 @@ async fn execute(args : Array[String]) -> Unit {
       @pcd.validate(read_input(path, false))
       println("\{path}: OK")
     }
+    [_, "check-dir", root] => run_check_dir(root, false)
+    [_, "check-dir", root, "--jsonl"] => run_check_dir(root, true)
     [_, "convert", source, dest, "--to", mode] => {
       let format : @pcd.Encoding = match mode {
         "ascii" => Ascii
