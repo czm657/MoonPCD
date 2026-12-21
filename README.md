@@ -156,6 +156,17 @@ PCD extension is reported as a read error.
 
 See the [batch validation examples and exit codes](docs/quickstart.zh-CN.md#目录批量校验).
 
+### Compare two directories with `diff-dir`
+
+`diff-dir EXPECTED_DIR ACTUAL_DIR` pairs files by case-sensitive relative
+paths. It reports missing and extra files, input failures, and schema or value
+differences. Strict comparison is the default. Use `--by-name` to align
+reordered fields and `--limit N` to control the number of details per pair.
+Add `--jsonl` for file records and a final summary. The CLI indexes paths
+and decodes one pair at a time.
+
+See the [batch comparison example and output fields](docs/quickstart.zh-CN.md#目录批量比对).
+
 ### Export selected fields
 
 ```sh

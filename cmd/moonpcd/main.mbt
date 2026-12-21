@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd check-dir DIR [--jsonl]\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--by-name] [--limit N]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd check-dir DIR [--jsonl]\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--by-name] [--limit N]\n       moonpcd diff-dir EXPECTED_DIR ACTUAL_DIR [--by-name] [--limit N] [--jsonl]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
 }
 
 ///|
@@ -110,6 +110,8 @@ async fn execute(args : Array[String]) -> Unit {
     }
     [_, "diff", expected, actual, .. options] =>
       run_diff(expected, actual, options)
+    [_, "diff-dir", expected, actual, .. options] =>
+      run_diff_dir(expected, actual, options)
     [_, "select", source, dest, .. names] if !names.is_empty() => {
       let (cloud, mode) = read_cloud_with_encoding(source)
       let selected = cloud.select_fields(names)

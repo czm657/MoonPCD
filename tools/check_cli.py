@@ -35,8 +35,8 @@ def run_batch(*args, code=0):
     )
     assert result.returncode == code and not result.stderr, (args, result)
     *records, summary = map(json.loads, result.stdout.split("\n")[:-1])
-    paths = [record["path"] for record in records]
-    assert paths == sorted(set(paths), key=lambda path: path.encode("utf-16-be")), records
+    keys = [(record["path"].encode("utf-16-be"), record["type"]) for record in records]
+    assert keys == sorted(set(keys)), records
     assert summary["type"] == "summary" and summary["exit_code"] == code, summary
     return {record["path"]: record for record in records}, summary
 
@@ -103,6 +103,79 @@ def check_directory_validation():
         (encoding_root / "bad\ufffd.pcd").write_bytes(binary)
         records, summary = run_batch("check-dir", encoding_root, code=1)
         assert "invalid UTF-8" in records["."]["message"] and summary["ok"] == 0
+
+
+def check_directory_comparison():
+    with tempfile.TemporaryDirectory() as tmp:
+        expected, actual = (Path(tmp) / side for side in ("expected", "actual"))
+        for root in (expected, actual):
+            (root / "nested").mkdir(parents=True)
+        args = ("diff-dir", expected, actual)
+        records, summary = run_batch(*args, code=1)
+        assert not records and summary["status"] == "no_matches"
+
+        binary = (DATA / "mixed_binary.pcd").read_bytes()
+        ascii_file = (DATA / "mixed_ascii.pcd").read_bytes()
+        (expected / "same.pcd").write_bytes(binary)
+        (actual / "same.pcd").write_bytes(ascii_file)
+        reorder = "nested/重排.PCD"
+        (expected / reorder).write_bytes(ascii_file)
+        order = ("ring", "x", "y", "z", "intensity", "time", "descriptor")
+        selected = Path(tmp) / "selected.pcd"
+        run("select", DATA / "mixed_binary.pcd", selected, *order)
+        run("convert", selected, actual / reorder, "--to", "binary_compressed")
+        records, summary = run_batch(*args, "--limit", "1", code=4)
+        assert records[reorder]["details"][0]["kind"] == "field"
+        assert records[reorder]["points_compared"] is False and summary["different"] == 1
+        records, summary = run_batch(*args, "--by-name")
+        assert summary["equal"] == 2 and records[reorder]["points_compared"] is True
+        assert "files=2" in run(*args, "--by-name")
+        run(*args, "--jsonl", "--jsonl", code=1)
+        run("diff", expected / reorder, actual / reorder, "--jsonl", code=1)
+
+        (actual / reorder).unlink()
+        run("select", DATA / "changed.pcd", selected.with_suffix(".changed"), *order)
+        run("convert", selected.with_suffix(".changed"), actual / reorder, "--to", "binary_compressed")
+        records, summary = run_batch(*args, "--by-name", code=4)
+        assert records[reorder]["details"] == [{
+            "kind": "component", "point": 2, "field": "ring", "component": 0,
+            "location": "point 2 ring", "expected": "7", "actual": "6",
+        }]
+        records, summary = run_batch(*args, "--limit", "0", "--by-name", code=4)
+        assert records[reorder]["difference_count"] == 1 and not records[reorder]["details"]
+        plain = run(*args, "--by-name", code=4)
+        assert reorder in plain and "point 2 ring: expected 7, actual 6" in plain
+
+        (expected / "lost.pcd").write_bytes(binary)
+        (actual / "extra.pcd").write_bytes(binary)
+        records, summary = run_batch(*args, "--by-name", code=4)
+        assert summary["missing"] == summary["extra"] == summary["different"] == 1
+        assert records["lost.pcd"]["status"] == "missing"
+        assert records["extra.pcd"]["status"] == "extra"
+        (actual / "extra.pcd").write_bytes(binary[:-1])
+        (expected / "bad.pcd").write_bytes(binary[:-1])
+        (actual / "bad.pcd").write_bytes(b"")
+        records, summary = run_batch(*args, "--by-name", code=2)
+        assert summary["input_errors"] == 3 and summary["error"] == 1
+        assert records["extra.pcd"]["status"] == "extra"
+        assert records["extra.pcd"]["actual_error"]["status"] == "invalid"
+        assert records["bad.pcd"]["expected_error"]["status"] == "invalid"
+        assert records["bad.pcd"]["actual_error"]["status"] == "invalid"
+        assert records["same.pcd"]["status"] == "equal"
+
+        records, summary = run_batch("diff-dir", expected, actual / "missing", code=1)
+        assert records["."]["actual_error"]["status"] == "scan_error"
+        assert records["lost.pcd"]["status"] == "unverified" and summary["missing"] == 0
+        blocked = actual / "nested"
+        blocked.chmod(0)
+        try:
+            if not os.access(blocked, os.X_OK):
+                records, summary = run_batch(*args, "--by-name", code=1)
+                assert records["nested"]["actual_error"]["status"] == "scan_error"
+                assert records[reorder]["status"] == "unverified"
+                assert records["lost.pcd"]["status"] == "missing"
+        finally:
+            blocked.chmod(0o700)
 
 
 def check_inspection():
@@ -425,4 +498,5 @@ if __name__ == "__main__":
     check_compressed_output()
     check_named_comparison()
     check_directory_validation()
-    print("CLI inspection, validation, conversion, comparison, selection, statistics, crop, compression and directory validation passed")
+    check_directory_comparison()
+    print("CLI single-file and directory checks passed")

@@ -87,6 +87,39 @@ cp testdata/mixed_binary.pcd "$sample/nested/second.PCD"
 同时出现多类失败时，读取或扫描失败优先，其次是不支持或超限，最后是数据无效。
 逐条结果保留各自的状态。
 
+## 目录批量比对
+
+下面把上一节的两帧转存为压缩格式，保留相对路径，再校验并比对两批文件。
+
+```sh
+converted=$(mktemp -d)
+mkdir "$converted/nested"
+"$pcd" convert "$sample/first.pcd" "$converted/first.pcd" --to binary_compressed
+"$pcd" convert "$sample/nested/second.PCD" "$converted/nested/second.PCD" --to binary_compressed
+"$pcd" check-dir "$converted"
+"$pcd" diff-dir "$sample" "$converted" --jsonl
+```
+
+预期有 2 个 `equal`，退出码为 0。两批相对路径区分大小写，默认严格比较
+字段声明和点值。上游会重排字段时可加 `--by-name`，同名字段仍需匹配类型和分量数。
+每对文件默认最多输出 20 条差异，用 `--limit N` 修改，设为 0 时仍统计全部差异。
+
+`missing` 表示目标目录缺帧，`extra` 表示目标目录多帧。未配对帧也会校验，
+读取或数据问题会加在对应侧的 `expected_error` 或 `actual_error` 里。已配对但
+有一侧无法解码时为 `error`。目录扫描失败的记录标为 `scan_error`，如果某帧在
+失败目录中是否存在还无法确认，该帧标为 `unverified`。汇总的 `input_errors`
+和 `scan_errors` 分别统计两侧的输入和扫描错误数。
+
+`different` 表示成功解码的两帧有差异。`--jsonl` 中，已完成比较的记录有
+`difference_count`、`points_compared` 和 `details`。点号从 1 开始，
+字段分量从 0 开始，差异值用字符串保留 NaN、负零及整数的显示格式。
+默认文本只列出异常的相对路径、差异和汇总。
+
+退出码沿用目录校验的 0–3。只有缺帧、多帧或内容不同，且没有输入或扫描错误时，
+返回 4。两边均没有候选文件时返回 1，一边为空而另一边有有效帧时返回 4。
+批量比对在内存中保留路径清单，每次解码一对文件。两批目录应在写入结束后检查，
+单帧大小上限沿用单文件命令。
+
 ## 支持范围
 
 - 支持低位在前的紧密排列记录、8/16/32 位整数、Float32、Float64 以及多分量字段。

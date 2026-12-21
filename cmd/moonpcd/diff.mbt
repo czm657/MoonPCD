@@ -27,8 +27,8 @@ fn field_label(field : @pcd.Field?) -> String {
 }
 
 ///|
-fn print_difference(difference : @pcd.Difference) -> Unit {
-  let (location, expected, actual) = match difference {
+fn difference_labels(difference : @pcd.Difference) -> (String, String, String) {
+  match difference {
     Shape((w1, h1), (w2, h2)) =>
       ("WIDTH x HEIGHT", "\{w1}x\{h1}", "\{w2}x\{h2}")
     Viewpoint(i, x, y) => ("VIEWPOINT[\{i}]", float_label(x), float_label(y))
@@ -39,6 +39,11 @@ fn print_difference(difference : @pcd.Difference) -> Unit {
       ("point \{p+1} \{name}", value_label(x), value_label(y))
     }
   }
+}
+
+///|
+fn print_difference(difference : @pcd.Difference) -> Unit {
+  let (location, expected, actual) = difference_labels(difference)
   println("\{location}: expected \{expected}, actual \{actual}")
 }
 
@@ -50,22 +55,33 @@ async fn read_diff_input(path : String) -> @pcd.Cloud {
 }
 
 ///|
+fn diff_options(
+  options : ArrayView[String],
+  allow_jsonl~ : Bool = false,
+) -> (Bool, Int32, Bool) {
+  for remaining = options, by_name = false, limit = None, jsonl = false {
+    match remaining {
+      [] => break (by_name, limit.unwrap_or(20), jsonl)
+      ["--by-name", .. rest] if !by_name => continue rest, true, limit, jsonl
+      ["--limit", text, .. rest] if limit is None =>
+        continue rest, by_name, Some(parse_diff_limit(text)), jsonl
+      ["--jsonl", .. rest] if allow_jsonl && !jsonl =>
+        continue rest, by_name, limit, true
+      _ => {
+        eprintln(usage())
+        @env.exit(1)
+      }
+    }
+  }
+}
+
+///|
 async fn run_diff(
   expected_path : String,
   actual_path : String,
   options : ArrayView[String],
 ) -> Unit {
-  let (by_name, limit) = match options {
-    [] => (false, 20)
-    ["--by-name"] => (true, 20)
-    ["--limit", limit] => (false, parse_diff_limit(limit))
-    ["--by-name", "--limit", limit] | ["--limit", limit, "--by-name"] =>
-      (true, parse_diff_limit(limit))
-    _ => {
-      eprintln(usage())
-      @env.exit(1)
-    }
-  }
+  let (by_name, limit, _) = diff_options(options)
   let expected = read_diff_input(expected_path)
   let actual = read_diff_input(actual_path)
   let result = expected.compare(actual, max_details=limit, by_name~)
