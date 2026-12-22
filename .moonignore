@@ -1,0 +1,2 @@
+# Each integration is a separate downstream module with its own dependencies.
+/integrations/

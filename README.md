@@ -12,15 +12,19 @@ The current development target is Linux x86-64 Native, including WSL2.
 
 ## LAS point clouds
 
-The optional [MoonLAS integration](integrations/moonlas/README.md) is a separate
+The optional [MoonLAS integration](https://github.com/czm657/MoonPCD/tree/main/integrations/moonlas) is a separate
 MoonBit consumer of the public API. Export a LAS survey to PCD, crop the cloud,
 then recover the selected original LAS records with their projection metadata
 and extra bytes. The core module has no MoonLAS dependency.
 
-用 [LAS 裁剪示例](integrations/moonlas/README.md) 可从四个合成点中选出两个，
+用 [LAS 裁剪示例](https://github.com/czm657/MoonPCD/tree/main/integrations/moonlas) 可从四个合成点中选出两个，
 核对导出前后的原始点记录、投影信息和附加属性。
 
 ## Try the library
+
+Run `python3 tools/check_package.py` to build a local package, extract it into
+a temporary workspace and test a separate MoonBit consumer against that archive.
+This check does not publish anything or require registry access.
 
 The [centroid example](examples/centroid/main.mbt) is a separate package that
 imports the [public interface](pkg.generated.mbti). It reads a mixed cloud,

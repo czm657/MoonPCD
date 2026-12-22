@@ -33,3 +33,5 @@ jobs:
           python3 tools/check_cli.py
       - name: Verify 1,000-frame batch workflow
         run: python3 tools/check_batch.py
+      - name: Test the package from a clean downstream module
+        run: python3 tools/check_package.py
