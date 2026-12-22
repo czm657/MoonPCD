@@ -144,13 +144,33 @@ Actions 在每次 Native CI 中运行同一检查。
 按名比对定位到 `route_00/segment_00/frame_0007.pcd` 第 65 点的
 `ring` 从 71 变为 72，共 1 处点值差异。上述用时对应合成小帧。
 
+## 处理大文件
+
+对未压缩的小端 `DATA binary`，`info` 可读取大文件的头部，
+`check`、`check-dir` 和 `stats` 每次读取最多 1 MiB 的完整点记录。
+两侧都是 binary 时，`diff` 也逐块比较，支持默认严格模式和 `--by-name`。
+点值差异和无穷值错误使用从 1 开始的全局点号。NaN 比较位置，统计时单独计数。
+大文件比对最多保留 10,000 条差异明细，`--limit 0` 仍统计所有差异。
+
+```sh
+moon build --target native --release
+python3 tools/benchmark_stream.py --mib 100 1024
+```
+
+脚本在系统临时目录生成合成文件，需要约 2 GiB 可用空间，退出时清理。可用
+`--mib 1` 快速试跑。[数据规格、峰值 RSS 与错误定位记录](stream-benchmark.zh-CN.md)
+
+请在文件写入完成后运行。流式 binary 点数最多为 2,147,483,647，文件长度
+以 64 位整数计算。ASCII、binary_compressed、混合编码比对、`diff-dir`、
+`convert`、`select` 和 `crop` 保留整云上限。
+
 ## 支持范围
 
 - 支持低位在前的紧密排列记录、8/16/32 位整数、Float32、Float64 以及多分量字段。
   压缩格式按 PCD 规定先按字段重排，再使用 LZF。
 - 压缩和普通 binary 保留 NaN 位模式，ASCII 保留 NaN 位置。有限浮点值保留精度和负零。
-- 文件头上限 64 KiB，点记录上限 64 MiB，文件输入和输出上限 128 MiB。
-  当前使用内存处理。空点云、显式填充、64 位整数、旧版 Float32 打包颜色和无穷值会
+- 文件头上限 64 KiB。整云 API 的点记录上限 64 MiB，文件输入和输出上限 128 MiB。
+  空点云、显式填充、64 位整数、旧版 Float32 打包颜色和无穷值会
   返回错误。
 - GitHub Actions 检查格式、Native 构建、单元测试和 CLI 黑盒。
   [PCL 互读](../README.md#independent-pcl-validation)是可选本地验收。

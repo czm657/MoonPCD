@@ -246,7 +246,8 @@ to write compressed output itself. It wrote the four-, eight- and
 ## Benchmark
 
 See the [reproducible benchmark](docs/benchmark.md) for all three encodings
-at 100,000 and 1,000,000 points.
+at 100,000 and 1,000,000 points, and the [large binary streaming benchmark](docs/stream-benchmark.zh-CN.md)
+for 100 MiB and 1 GiB files.
 
 ## Stream uncompressed binary files
 
@@ -281,7 +282,7 @@ prevent point-by-point comparison.
 | Fields | Signed and unsigned 8/16/32-bit integers, Float32 and Float64, positive COUNT. Names are case-sensitive printable ASCII tokens without #, up to 128 bytes |
 | Data | ASCII, tightly packed little-endian binary, and PCL-compatible LZF `binary_compressed` read/write. Trailing binary bytes are rejected |
 | Precision | Finite floating values preserve signed zero. Binary retains NaN payloads. ASCII preserves NaN positions. Headers and decimal spellings may be normalized |
-| Limits | 64 KiB header, 256 fields, 4096 components per point, 64 MiB packed records, 128 MiB file input/output, 1 MiB ASCII row, 128-byte ASCII value |
+| Limits | 64 KiB header, 256 fields, 4096 components per point, 64 MiB packed records and 128 MiB input/output for whole-cloud operations, 1 MiB ASCII row, 128-byte ASCII value |
 
 This early version rejects empty clouds, explicit padding fields, infinity,
 packed Float32 rgb/rgba and 64-bit integers. Binary data
