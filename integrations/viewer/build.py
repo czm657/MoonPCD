@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from pathlib import Path
+import math
 import random
 import struct
 import subprocess
@@ -50,16 +51,74 @@ def road_demo():
             for _ in range(28):
                 add(x + rng.gauss(0, .06), side * 9.4 + rng.gauss(0, .08),
                     rng.uniform(0, 3.8), rng.uniform(.29, .84), 0)
+    return pack_points(points), len(points)
+
+
+def pack_points(points):
     count = len(points)
     header = (f'VERSION 0.7\nFIELDS x y z intensity velocity track_id\n'
               f'SIZE 4 4 4 4 4 2\nTYPE F F F F F U\nCOUNT 1 1 1 1 1 1\n'
               f'WIDTH {count}\nHEIGHT 1\nPOINTS {count}\nDATA binary\n')
-    return header.encode() + b''.join(struct.pack('<5fH', *point) for point in points), count
+    return header.encode() + b''.join(struct.pack('<5fH', *point) for point in points)
+
+
+def equipment_demo():
+    """Sample a pump skid with overlapping solids, flanges and thin rails."""
+    rng = random.Random(192)
+    points = []
+
+    def add(x, y, z, tint, group):
+        points.append((x, y, z, tint, 0, group))
+
+    def box(origin, size, density, tint, group):
+        for axis in range(3):
+            u, v = (axis + 1) % 3, (axis + 2) % 3
+            nu, nv = max(1, round(size[u] * density)), max(1, round(size[v] * density))
+            for face in (0, 1):
+                for i in range(nu):
+                    for j in range(nv):
+                        p = list(origin)
+                        p[axis] += face * size[axis]
+                        p[u] += (i + rng.uniform(.16, .84)) * size[u] / nu
+                        p[v] += (j + rng.uniform(.16, .84)) * size[v] / nv
+                        add(*p, tint, group)
+
+    def tube(x0, length, y, z, r, tint, group, density=25):
+        turns = max(12, round(2 * math.pi * r * density))
+        steps = max(3, round(length * density))
+        for i in range(steps):
+            for j in range(turns):
+                angle = (j + rng.uniform(.12, .88)) * 2 * math.pi / turns
+                x = x0 + (i + rng.uniform(.12, .88)) * length / steps
+                add(x, y + r * math.cos(angle), z + r * math.sin(angle), tint, group)
+        for end in (x0, x0 + length):
+            for _ in range(round(math.pi * r * r * density ** 2)):
+                angle = rng.random() * 2 * math.pi
+                rad = r * math.sqrt(rng.random())
+                add(end, y + rad * math.cos(angle), z + rad * math.sin(angle), tint, group)
+
+    box((-1.65, -.87, -.12), (3.3, 1.74, .22), 17, .61, 1)
+    box((-.55, -.49, .10), (1.57, .98, .25), 20, .64, 2)
+    tube(-.99, 1.39, 0, .76, .39, .72, 3)
+    tube(.32, .33, 0, .76, .31, .72, 3)
+    tube(.60, .56, 0, .76, .16, .72, 3)
+    for x in (-.96, -.64, -.28, .05, .31):
+        tube(x, .070, 0, .76, .433, .72, 4, density=19)
+    box((.94, -.33, .12), (.55, .66, .55), 21, .69, 5)
+    box((-1.50, .35, .10), (.50, .42, 1.14), 21, .74, 6)
+    box((-.99, .45, .86), (1.50, .24, .21), 21, .74, 7)
+    for x in (-1.48, 1.35):
+        box((x, -.78, .10), (.075, .075, 1.21), 23, .79, 8)
+    box((-1.48, -.78, 1.23), (2.91, .075, .08), 23, .79, 8)
+    for _ in range(1300):
+        add(rng.uniform(-1.94, 1.94), rng.uniform(-1.14, 1.14), -.125, .57, 0)
+    return pack_points(points), len(points)
 
 
 def main():
     subprocess.run(['moon', 'build', '.', '--target', 'js', '--release'], cwd=HERE, check=True)
     demo, count = road_demo()
+    equipment, dense_count = equipment_demo()
     demo_after = bytearray(demo)
     start = demo.index(b'DATA binary\n') + len(b'DATA binary\n')
     for offset in range(start, len(demo), 22):
@@ -72,6 +131,8 @@ def main():
         'DECODER': DECODER.read_text(encoding='utf-8'),
         'DEMO': b64encode(demo).decode('ascii'),
         'DEMO_AFTER': b64encode(demo_after).decode('ascii'),
+        'DENSE_DEMO': b64encode(equipment).decode('ascii'),
+        'DEPTH': (web / 'depth.js').read_text(encoding='utf-8'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),
     }
     html = (web / 'index.html').read_text(encoding='utf-8')
@@ -80,7 +141,7 @@ def main():
     dest = ROOT / '_build/moonpcd-viewer.html'
     dest.parent.mkdir(exist_ok=True)
     dest.write_text(html, encoding='utf-8')
-    print(f'{dest} ({dest.stat().st_size:,} bytes, {count:,} synthetic points)')
+    print(f'{dest} ({dest.stat().st_size:,} bytes, {count:,} road points, {dense_count:,} equipment points)')
 
 
 if __name__ == '__main__':

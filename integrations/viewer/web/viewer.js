@@ -5,6 +5,12 @@ const canvas = byId('canvas');
 const context = canvas.getContext('2d');
 const fields = byId('field');
 const pointSize = byId('size');
+const renderMode = byId('render-mode');
+const edl = byId('edl');
+const surfaceLight = byId('surface-light');
+const surfels = byId('surfels');
+const colorSide = byId('color-side');
+const markChanges = byId('mark-changes');
 const number = new Intl.NumberFormat('zh-CN');
 const getters = {
   I8: 'getInt8', U8: 'getUint8', I16: 'getInt16', U16: 'getUint16',
@@ -13,7 +19,7 @@ const getters = {
 const velocity = /^(velocity|vel|doppler|radial_velocity|speed|v_r|vr)(\b|\[)/i;
 const sequential = ['#344b65', '#579baf', '#a9cba6', '#fae6a3'];
 const diverging = ['#49acd8', '#8caaaf', '#f1ae62'];
-const changeColor = '#ff7da7';
+const changeColor = '#ff7da79e';
 const initialView = { yaw: .48, pitch: .73, zoom: 1 };
 let view = { ...initialView };
 let scene = null;
@@ -22,6 +28,22 @@ let gesture = null;
 let frame = 0;
 let activeWorker = null;
 let request = 0;
+let depthRenderer;
+
+function updateRendererControls() {
+  byId('edl-control').hidden = renderMode.value !== 'depth';
+  schedule();
+}
+
+function canvasFallback() {
+  depthRenderer = null;
+  renderMode.value = 'raw';
+  renderMode.querySelector('option[value=depth]').disabled = true;
+  const status = byId('render-status');
+  status.textContent = 'WebGL2 不可用，已使用 Canvas 原始方点。';
+  status.hidden = false;
+  updateRendererControls();
+}
 
 function decode(inputs) {
   const workerSource = `const exports = {};
@@ -141,17 +163,18 @@ function loadScene({ info, bytes, before, flags }) {
   fields.disabled = false;
   const preferred = scene.components.findIndex(({ label }) => velocity.test(label));
   const intensity = scene.components.findIndex(({ label }) => label.toLowerCase() === 'intensity');
-  fields.value = String(preferred >= 0 ? preferred : intensity >= 0 ? intensity : 0);
+  fields.value = String(pendingName === '设备近景' && intensity >= 0 ? intensity : preferred >= 0 ? preferred : intensity >= 0 ? intensity : 0);
+  colorSide.value = 'after';
   reset();
   recolor();
 }
 
 function showDiff(info, points) {
   byId('diff-panel').hidden = info.compared === undefined;
+  byId('diff-controls').hidden = !info.compared;
   if (info.compared === undefined) return;
   const total = byId('diff-total');
   const visible = byId('diff-visible');
-  visible.classList.toggle('highlight', info.compared && info.changedPoints > 0);
   if (!info.compared) {
     total.textContent = `无法逐点比较 · ${info.diffReason}`;
     visible.textContent = '当前显示变更后文件。';
@@ -159,8 +182,10 @@ function showDiff(info, points) {
   }
   total.textContent = `${number.format(info.changedPoints)} 个变化点 · ${number.format(info.changedComponents)} 个变化分量`;
   const highlighted = points.filter(point => point.changed).length;
+  const marking = markChanges.checked && highlighted > 0;
+  visible.classList.toggle('highlight', marking);
   const metadata = info.metadataChanges ? ` · ${info.metadataChanges} 项元数据差异` : '';
-  visible.textContent = `视图高亮 ${number.format(highlighted)} 点${metadata}`;
+  visible.textContent = `预览包含 ${number.format(highlighted)} 个变化点${metadata}`;
 }
 
 function ramp(stops) {
@@ -169,21 +194,30 @@ function ramp(stops) {
     const pos = index * (rgb.length - 1) / 63;
     const left = Math.min(rgb.length - 2, Math.floor(pos));
     const f = pos - left;
-    return `rgb(${rgb[left].map((v, i) => Math.round(v + f * (rgb[left + 1][i] - v))).join(',')})`;
+    const channels = rgb[left].map((v, i) => Math.round(v + f * (rgb[left + 1][i] - v)));
+    return { css: `rgb(${channels.join(',')})`, rgb: channels.map(x => x / 255) };
   });
 }
 
 function recolor() {
   if (!scene) return;
   const { field, label, component } = scene.components[Number(fields.value)];
-  const { points, data, info } = scene;
+  const { points, data, info, beforeData } = scene;
+  const beforeField = info.beforeFields?.find(candidate => candidate.name === field.name);
   let min = Infinity;
   let max = -Infinity;
   for (const point of points) {
-    point.value = readValue(data, info.stride, point.i, field, component);
-    if (!Number.isFinite(point.value)) continue;
-    min = Math.min(min, point.value);
-    max = Math.max(max, point.value);
+    const after = readValue(data, info.stride, point.i, field, component);
+    const before = beforeField ? readValue(beforeData, info.stride, point.i, beforeField, component) : after;
+    point.value = beforeField && colorSide.value === 'before' ? before : after;
+    if (Number.isFinite(before)) {
+      min = Math.min(min, before);
+      max = Math.max(max, before);
+    }
+    if (Number.isFinite(after)) {
+      min = Math.min(min, after);
+      max = Math.max(max, after);
+    }
   }
   const signed = velocity.test(label) && min < 0 && max > 0;
   if (signed) [min, max] = [-Math.max(-min, max), Math.max(-min, max)];
@@ -191,9 +225,12 @@ function recolor() {
   const palette = ramp(colors);
   const magnitude = Math.max(Math.abs(min), Math.abs(max)) || 1;
   const range = max / magnitude - min / magnitude;
+  const missing = { css: '#717b80', rgb: [113 / 255, 123 / 255, 128 / 255] };
   for (const point of points) {
     const f = range ? (point.value / magnitude - min / magnitude) / range : .52;
-    point.shade = Number.isFinite(point.value) ? palette[Math.max(0, Math.min(63, Math.round(63 * f)))] : '#717b80';
+    const tint = Number.isFinite(point.value) ? palette[Math.max(0, Math.min(63, Math.round(63 * f)))] : missing;
+    point.shade = tint.css;
+    point.rgb = tint.rgb;
   }
   byId('scale').style.background = Number.isFinite(min) ? `linear-gradient(90deg, ${colors.join(', ')})` : '#717b80';
   byId('min').textContent = Number.isFinite(min) ? Number(min.toPrecision(5)).toString() : '—';
@@ -262,6 +299,24 @@ function drawAxes() {
   }
 }
 
+function drawCanvasPoints(size) {
+  const ordered = [...scene.points].sort((a, b) => a.depth - b.depth || a.i - b.i);
+  scene.canvasOrder = ordered;
+  if (markChanges.checked && scene.info.changedPoints > 0) {
+    context.strokeStyle = changeColor;
+    for (const point of ordered) {
+      if (!point.changed) continue;
+      const diameter = size * (1 + point.depth * .17);
+      context.strokeRect(point.sx - diameter / 2 - .7, point.sy - diameter / 2 - .7, diameter + 1.4, diameter + 1.4);
+    }
+  }
+  for (const point of ordered) {
+    const diameter = size * (1 + point.depth * .17);
+    context.fillStyle = point.shade;
+    context.fillRect(point.sx - diameter / 2, point.sy - diameter / 2, diameter, diameter);
+  }
+}
+
 function draw() {
   frame = 0;
   const { clientWidth: width, clientHeight: height } = canvas;
@@ -276,25 +331,17 @@ function draw() {
   const project = projection(width, height);
   drawGrid(project, scene.box);
   for (const point of scene.points) project(point.coord, point);
-  scene.points.sort((a, b) => a.depth - b.depth);
   const size = Number(pointSize.value);
-  context.globalAlpha = scene.info.changedPoints > 0 ? .52 : 1;
-  for (const point of scene.points) {
-    if (point.changed) continue;
-    const diameter = size * (1 + point.depth * .17);
-    context.fillStyle = point.shade;
-    context.fillRect(point.sx - diameter / 2, point.sy - diameter / 2, diameter, diameter);
-  }
-  context.globalAlpha = 1;
-  if (scene.info.changedPoints > 0) {
-    context.fillStyle = changeColor;
-    for (const point of scene.points) {
-      if (!point.changed) continue;
-      context.beginPath();
-      context.arc(point.sx, point.sy, size * .65 + 1, 0, 2 * Math.PI);
-      context.fill();
+  if (renderMode.value === 'depth' && depthRenderer) {
+    try {
+      const layer = depthRenderer.draw(scene.points, width, height, dpr, size, Number(edl.value),
+        markChanges.checked && scene.info.changedPoints > 0, view, surfaceLight.checked, surfels.checked);
+      context.drawImage(layer, 0, 0, width, height);
+    } catch {
+      canvasFallback();
     }
   }
+  if (renderMode.value === 'raw') drawCanvasPoints(size);
   if (selected.size) {
     context.strokeStyle = '#edf9a8';
     for (const point of scene.points) {
@@ -385,26 +432,25 @@ function select(x, y, box) {
     for (const p of scene.points) {
       if (p.sx >= left && p.sx <= right && p.sy >= top && p.sy <= bottom) selected.add(p.i);
     }
-  } else {
-    const hitRadius = Math.max(8, Number(pointSize.value));
-    const highlightRadius = Number(pointSize.value) * .65 + 1;
+  } else if (renderMode.value === 'depth' && depthRenderer && scene.points.length) {
+    const hit = depthRenderer.pick(x, y, canvas.clientWidth, canvas.clientHeight, 8);
+    if (hit !== null) selected.add(hit);
+  } else if (scene.points.length) {
+    const size = Number(pointSize.value);
     let closest = null;
-    let best = hitRadius ** 2;
-    let closestChange = null;
-    let bestChange = highlightRadius ** 2;
-    for (const p of scene.points) {
-      const distance = (p.sx - x) ** 2 + (p.sy - y) ** 2;
-      if (p.changed && distance <= bestChange) {
-        closestChange = p;
-        bestChange = distance;
-      }
-      if (distance <= best) {
+    let best = 8 ** 2;
+    for (const p of scene.canvasOrder) {
+      const dx = Math.abs(p.sx - x), dy = Math.abs(p.sy - y);
+      const half = size * (1 + p.depth * .17) / 2;
+      if (dx <= half && dy <= half) {
         closest = p;
-        best = distance;
+        best = 0;
+      } else if (dx ** 2 + dy ** 2 <= best) {
+        closest = p;
+        best = dx ** 2 + dy ** 2;
       }
     }
-    const hit = closestChange ?? closest;
-    if (hit) selected.add(hit.i);
+    if (closest) selected.add(closest.i);
   }
   showSelection();
   schedule();
@@ -476,6 +522,18 @@ canvas.addEventListener('keydown', event => {
 byId('reset').addEventListener('click', reset);
 byId('clear').addEventListener('click', () => { selected.clear(); showSelection(); schedule(); });
 fields.addEventListener('change', recolor);
+colorSide.addEventListener('change', recolor);
+markChanges.addEventListener('change', () => {
+  if (scene) showDiff(scene.info, scene.points);
+  schedule();
+});
+renderMode.addEventListener('change', updateRendererControls);
+edl.addEventListener('input', () => {
+  byId('edl-value').value = Number(edl.value).toFixed(1);
+  schedule();
+});
+surfaceLight.addEventListener('change', schedule);
+surfels.addEventListener('change', schedule);
 pointSize.addEventListener('input', () => { byId('size-label').value = pointSize.value; schedule(); });
 byId('open').addEventListener('click', () => byId('file').click());
 async function readFile(file) {
@@ -513,5 +571,12 @@ byId('demo-diff').addEventListener('click', () => {
   openCloud('合成道路 · 变更前 → 变更后', () => embedded('demo-data'), () => embedded('demo-after-data'));
 });
 byId('demo').addEventListener('click', demo);
+byId('dense-demo').addEventListener('click', () => openCloud('设备近景', () => embedded('dense-demo-data')));
+try {
+  depthRenderer = createDepthRenderer(canvasFallback);
+} catch {
+  depthRenderer = null;
+}
+if (!depthRenderer) canvasFallback();
 new ResizeObserver(schedule).observe(canvas);
 demo();

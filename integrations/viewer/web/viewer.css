@@ -86,6 +86,11 @@ output { color: var(--accent); }
 .panel-title button { padding: 2px 7px; font-size: 12px; }
 #diff-panel p, dialog p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
 #diff-panel #diff-total { color: var(--text); }
+#diff-controls { margin-top: 12px; }
+#render-status { font-size: 12px; color: var(--muted); margin: 7px 0 12px; }
+#render-status + label { margin-top: 14px; }
+.mark-toggle { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; }
+.mark-toggle input { accent-color: var(--accent); }
 #diff-visible.highlight::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #ff7da7; margin-right: 7px; }
 dialog { width: min(460px, calc(100vw - 32px)); background: var(--panel); color: var(--text); border: 1px solid #445158; border-radius: 12px; padding: 22px; }
 dialog::backdrop { background: #070b0cc7; }

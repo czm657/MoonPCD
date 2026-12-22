@@ -12,6 +12,7 @@
     <div class="brand"><span class="mark" aria-hidden="true"></span><h1>MoonPCD <span>点云查看器</span></h1></div>
     <div class="actions">
       <button id="demo" type="button">合成道路</button>
+      <button id="dense-demo" type="button">设备近景</button>
       <button id="compare" type="button">比较 PCD</button>
       <button id="open" class="primary" type="button">打开 PCD <span aria-hidden="true">↗</span></button>
       <input id="file" type="file" accept=".pcd" hidden>
@@ -52,9 +53,23 @@
         <h2>差异</h2>
         <p id="diff-total" role="status"></p>
         <p id="diff-visible"></p>
+        <div id="diff-controls" hidden>
+          <label for="color-side">着色数据 · 共用色标</label>
+          <select id="color-side"><option value="after">变更后</option><option value="before">变更前</option></select>
+          <label class="mark-toggle"><input type="checkbox" id="mark-changes" checked> 勾勒变化点</label>
+        </div>
       </section>
       <section class="panel">
         <h2>显示</h2>
+        <label for="render-mode">渲染</label>
+        <select id="render-mode"><option value="depth">深度点 · WebGL2</option><option value="raw">原始方点 · Canvas</option></select>
+        <div id="edl-control">
+          <label class="slider" for="edl">深度轮廓 EDL <output id="edl-value">0.8</output></label>
+          <input id="edl" type="range" min="0" max="2.5" value="0.8" step="0.1">
+          <label class="mark-toggle"><input type="checkbox" id="surfels" checked> 自适应表面点</label>
+          <label class="mark-toggle"><input type="checkbox" id="surface-light" checked> 表面光照</label>
+        </div>
+        <p id="render-status" role="status" hidden></p>
         <label for="field">着色字段</label>
         <select id="field" disabled></select>
         <div id="scale" class="scale" aria-label="当前着色范围"></div>
@@ -74,6 +89,8 @@
   <script id="decoder" type="text/plain"><!-- DECODER --></script>
   <script id="demo-data" type="text/plain"><!-- DEMO --></script>
   <script id="demo-after-data" type="text/plain"><!-- DEMO_AFTER --></script>
+  <script id="dense-demo-data" type="text/plain"><!-- DENSE_DEMO --></script>
+  <script><!-- DEPTH --></script>
   <script><!-- APP --></script>
 </body>
 </html>

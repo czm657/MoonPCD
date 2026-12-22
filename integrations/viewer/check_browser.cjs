@@ -57,8 +57,9 @@ async function checkDiff(page) {
   assert.equal(await page.locator('#source').textContent(), 'before.pcd → after-reordered.pcd');
   await page.waitForFunction(() => {
     const c = document.querySelector('canvas');
-    const rgba = c.getContext('2d').getImageData(Math.floor(c.width / 2), Math.floor(c.height * .48), 1, 1).data;
-    return rgba[0] === 255 && rgba[1] === 125 && rgba[2] === 167;
+    const pixels = c.getContext('2d').getImageData(Math.floor(c.width / 2) - 3, Math.floor(c.height * .48) - 3, 7, 7).data;
+    const pink = i => pixels[i] > 210 && Math.abs(pixels[i + 1] - 125) < 15 && Math.abs(pixels[i + 2] - 167) < 15;
+    return !pink(24 * 4) && Array.from({ length: 49 }, (_, i) => i * 4).some(pink);
   });
   await center();
   assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), [
@@ -76,7 +77,7 @@ async function checkDiff(page) {
   await compare(page, invalidX, invisibleChange);
   await diffStatus(page, '1 个变化点 · 1 个变化分量');
   await displayed(page, '显示 0 · 跳过 1');
-  assert.equal(await page.locator('#diff-visible').textContent(), '视图高亮 0 点');
+  assert.equal(await page.locator('#diff-visible').textContent(), '预览包含 0 个变化点');
 
   if (process.env.VIEWER_COMPRESSED) {
     await compare(page, fixture('mixed_binary.pcd'), process.env.VIEWER_COMPRESSED);
@@ -93,11 +94,18 @@ async function checkDiff(page) {
   const offset = largeAfter.buffer.indexOf('DATA binary\n') + 'DATA binary\n'.length;
   // Zero-based #15000 is omitted by the normal uniform preview of 30,001 points.
   largeAfter.buffer.writeUInt32LE(17, offset + 15000 * 32 + 12);
+  // Give the test point a clear silhouette so it can be picked through depth testing.
+  largeBefore.buffer.writeFloatLE(7000, offset + 15000 * 32 + 8);
+  largeAfter.buffer.writeFloatLE(7000, offset + 15000 * 32 + 8);
   await compare(page, largeBefore, largeAfter);
   await diffStatus(page, '1 个变化点 · 1 个变化分量');
   await displayed(page, '采样 30,000 · 显示 30,000');
-  assert.equal(await page.locator('#diff-visible').textContent(), '视图高亮 1 点');
-  await center();
+  assert.equal(await page.locator('#diff-visible').textContent(), '预览包含 1 个变化点');
+  const target = await page.evaluate(() => {
+    const p = projection(canvas.clientWidth, canvas.clientHeight)(scene.points.find(p => p.changed).coord);
+    return { x: p.sx, y: p.sy };
+  });
+  await canvas.click({ position: target });
   await page.locator('#selection').filter({ hasText: '第 15,001 点' }).waitFor();
   assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), ['intensity', '4294967295', '17']);
 
@@ -108,31 +116,96 @@ async function checkDiff(page) {
   await page.click('#compare');
   await page.click('#demo-diff');
   await diffStatus(page, '430 个变化点 · 860 个变化分量');
-  assert.equal(await page.locator('#diff-visible').textContent(), '视图高亮 430 点');
+  assert.equal(await page.locator('#diff-visible').textContent(), '预览包含 430 个变化点');
+  const range = await page.locator('#min, #max').allTextContents();
+  const afterImage = await canvas.evaluate(c => c.toDataURL());
+  await page.selectOption('#color-side', 'before');
+  await page.waitForFunction(previous => document.querySelector('canvas').toDataURL() !== previous, afterImage);
+  assert.deepEqual(await page.locator('#min, #max').allTextContents(), range);
+  await page.selectOption('#color-side', 'after');
   if (process.env.VIEWER_DIFF_SCREENSHOT) {
-    // Wait for the new scene and pick inside a highlight, away from its edge.
-    const pick = await canvas.evaluate(async c => {
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
-      const pink = i => data[i] === 255 && data[i + 1] === 125 && data[i + 2] === 167 && data[i + 3] === 255;
-      const line = c.width * 4;
-      for (let i = line + 4; i < data.length - line - 4; i += 4) {
-        if ([i, i - 4, i + 4, i - line, i + line].every(pink)) {
-          return { x: ((i / 4) % c.width + .5) * c.clientWidth / c.width,
-            y: (Math.floor(i / line) + .5) * c.clientHeight / c.height };
-        }
-      }
+    const pick = await page.evaluate(() => {
+      draw();
+      return scene.points.filter(p => p.changed).find(p => depthRenderer.pick(p.sx, p.sy, canvas.clientWidth, canvas.clientHeight, 1) === p.i);
     });
     assert.ok(pick);
-    await canvas.click({ position: pick });
+    await canvas.click({ position: { x: pick.sx, y: pick.sy } });
     await page.locator('#changes tbody tr').first().waitFor();
     await page.screenshot({ path: process.env.VIEWER_DIFF_SCREENSHOT, fullPage: true });
   }
   console.log('Diff: 430 marked road points, named schema reorder, signed zero, NaN, compressed parity, schema/count errors, and a retained sparse change beyond uniform sampling');
 }
 
+function overlappingCloud() {
+  const cloud = makeCloud(2);
+  const start = cloud.buffer.indexOf('DATA binary\n') + 'DATA binary\n'.length;
+  const yaw = .48, pitch = .73;
+  const near = [Math.sin(yaw) * Math.cos(pitch), Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch)];
+  for (let i = 0; i < 3; i++) {
+    cloud.buffer.writeFloatLE(near[i], start + i * 4);
+    cloud.buffer.writeFloatLE(-near[i], start + 32 + i * 4);
+  }
+  cloud.buffer.writeUInt32LE(211, start + 12);
+  cloud.buffer.writeUInt32LE(12, start + 32 + 12);
+  return cloud;
+}
+
+async function checkOcclusion(page) {
+  await page.locator('#file').setInputFiles(overlappingCloud());
+  await displayed(page, '显示 2');
+  assert.equal(await page.locator('#render-mode').inputValue(), 'depth');
+  await page.selectOption('#field', { label: 'intensity' });
+  await page.locator('#size').fill('6');
+  await page.locator('#edl').fill('0');
+  const canvas = page.locator('#canvas');
+  await page.waitForFunction(() => {
+    const c = document.querySelector('canvas');
+    const pixel = c.getContext('2d').getImageData(Math.floor(c.width / 2), Math.floor(c.height * .48), 1, 1).data;
+    return pixel[0] === 250 && pixel[1] === 230 && pixel[2] === 163;
+  });
+  const { x, y, width, height } = await canvas.boundingBox();
+  await page.mouse.click(x + width / 2, y + height * .48);
+  await page.locator('#selection').filter({ hasText: '第 1 点' }).waitFor();
+  assert.equal(await page.locator('#values dd').nth(3).textContent(), '211');
+  await canvas.press('ArrowRight');
+  const far = await page.evaluate(() => {
+    const p = projection(canvas.clientWidth, canvas.clientHeight)(scene.points.find(p => p.i === 1).coord);
+    return { x: p.sx, y: p.sy };
+  });
+  await canvas.click({ position: far });
+  await page.locator('#selection').filter({ hasText: '第 2 点' }).waitFor();
+  assert.equal(await page.locator('#values dd').nth(3).textContent(), '12');
+  await page.locator('#size').fill('2.4');
+  await page.locator('#edl').fill('0.8');
+}
+
+async function checkCanvasFallback(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+        return kind === 'webgl2' ? null : get.call(this, kind, ...args);
+      };
+    });
+    await page.goto(pathToFileURL(artifact).href);
+    await displayed(page, '显示 4,972');
+    assert.equal(await page.locator('#render-mode').inputValue(), 'raw');
+    await page.locator('#render-status').filter({ hasText: '已使用 Canvas' }).waitFor();
+    await page.locator('#file').setInputFiles(overlappingCloud());
+    await displayed(page, '显示 2');
+    const { x, y, width, height } = await page.locator('#canvas').boundingBox();
+    await page.mouse.click(x + width / 2, y + height * .48);
+    await page.locator('#selection').filter({ hasText: '第 1 点' }).waitFor();
+    assert.equal(await page.locator('#values dd').nth(3).textContent(), '211');
+  } finally {
+    await page.close();
+  }
+}
+
 async function run() {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors = [], requests = [];
@@ -194,6 +267,40 @@ async function run() {
     await page.locator('#notice').filter({ hasText: 'broken.pcd' }).waitFor();
     await displayed(page, '显示 4');
     await checkDiff(page);
+    await checkOcclusion(page);
+    await checkCanvasFallback(browser);
+    await page.click('#dense-demo');
+    await displayed(page, '显示 17,637');
+    const effects = await page.evaluate(() => {
+      draw();
+      const { clientWidth: w, clientHeight: h } = canvas;
+      const target = document.createElement('canvas');
+      target.width = w;
+      target.height = h;
+      const ctx = target.getContext('2d', { willReadFrequently: true });
+      const read = strength => {
+        ctx.clearRect(0, 0, w, h);
+        const layer = depthRenderer.draw(scene.points, w, h, 1, Number(pointSize.value), strength, false, view, true, true);
+        ctx.drawImage(layer, 0, 0);
+        return ctx.getImageData(0, 0, w, h).data;
+      };
+      const plain = read(0), edged = read(.8);
+      let coverageChanges = 0, darker = 0;
+      for (let i = 0; i < plain.length; i += 4) {
+        if (plain[i + 3] !== edged[i + 3]) coverageChanges++;
+        if (plain[i] > edged[i]) darker++;
+      }
+      draw();
+      return { coverageChanges, darker };
+    });
+    assert.equal(effects.coverageChanges, 0);
+    assert.ok(effects.darker > 1000);
+    const edlImage = await image();
+    await page.locator('#edl').fill('0');
+    await page.waitForFunction(previous => document.querySelector('canvas').toDataURL() !== previous, edlImage);
+    await page.selectOption('#render-mode', 'raw');
+    await page.locator('#edl-control').waitFor({ state: 'hidden' });
+    await page.selectOption('#render-mode', 'depth');
     await page.click('#demo');
     await displayed(page, '显示 4,972');
     assert.ok(await page.locator('#diff-panel').isHidden());
@@ -204,6 +311,7 @@ async function run() {
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, []);
     console.log('Chromium file://: 4,972 demo points, rotate/zoom, color, box, exact pick, 30,000-point sample, file picker, malformed input, mobile, zero HTTP requests');
+    console.log('WebGL2: 17,637-point equipment, depth-edge adjustment, front/back IDs and values, shared diff legend and Canvas fallback');
   } finally {
     await browser.close();
   }

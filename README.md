@@ -23,7 +23,8 @@ in your browser. The [viewer](integrations/viewer/README.md) embeds MoonPCD's
 JavaScript decoder and a synthetic road scene. Open a local PCD, color points
 by a field and inspect the original records by clicking on the cloud. Open a
 before/after pair to highlight changed points and inspect both values using
-MoonPCD's field-name-aware comparison.
+MoonPCD's field-name-aware comparison. WebGL2 provides depth-tested points,
+adjustable depth-edge shading and visible-point picking, with a Canvas fallback.
 
 ## LAS point clouds
 
