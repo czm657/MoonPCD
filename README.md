@@ -10,6 +10,16 @@ The current development target is Linux x86-64 Native, including WSL2.
 
 [中文快速上手与雷达点云工作流](docs/quickstart.zh-CN.md)
 
+## LAS point clouds
+
+The optional [MoonLAS integration](integrations/moonlas/README.md) is a separate
+MoonBit consumer of the public API. Export a LAS survey to PCD, crop the cloud,
+then recover the selected original LAS records with their projection metadata
+and extra bytes. The core module has no MoonLAS dependency.
+
+用 [LAS 裁剪示例](integrations/moonlas/README.md) 可从四个合成点中选出两个，
+核对导出前后的原始点记录、投影信息和附加属性。
+
 ## Try the library
 
 The [centroid example](examples/centroid/main.mbt) is a separate package that

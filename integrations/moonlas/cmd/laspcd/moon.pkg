@@ -1,0 +1,9 @@
+import {
+  "czm657/moonpcd_las" @bridge,
+  "czm657/moonpcd" @pcd,
+  "wrMamba/moonlas" @las,
+  "moonbitlang/core/env",
+  "moonbitlang/core/async/fs",
+}
+
+pkgtype(kind: "executable")

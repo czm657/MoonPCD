@@ -1,0 +1,41 @@
+name: LAS interoperability
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned MoonBit
+        run: |
+          moon_home="$RUNNER_TEMP/moonbit"
+          bash tools/install-ci-moonbit.sh "$moon_home"
+          echo "MOON_HOME=$moon_home" >> "$GITHUB_ENV"
+          echo "$moon_home/bin" >> "$GITHUB_PATH"
+      - name: Verify the standalone bridge and both CLIs
+        working-directory: integrations/moonlas
+        run: |
+          python3 prepare.py
+          moon fmt --check . cmd/laspcd
+          moon check --target native
+          moon test . --target native
+          moon build --target native
+          python3 check_workflow.py
+      - name: Cross-check LAS point formats 0 through 10 using laspy
+        working-directory: integrations/moonlas
+        run: |
+          python3 -m venv "$RUNNER_TEMP/las-check"
+          python="$RUNNER_TEMP/las-check/bin/python"
+          "$python" -m pip install --only-binary=:all: laspy==2.6.1 numpy==2.2.6
+          "$python" check_laspy.py
