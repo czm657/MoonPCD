@@ -248,6 +248,22 @@ to write compressed output itself. It wrote the four-, eight- and
 See the [reproducible benchmark](docs/benchmark.md) for all three encodings
 at 100,000 and 1,000,000 points.
 
+## Stream uncompressed binary files
+
+`info`, `check` and `check-dir` accept large little-endian `DATA binary`
+files. Validation runs in record-aligned blocks of at most 1 MiB. It checks
+the exact payload length and rejects infinity, with the original point
+number in the error. Whole-cloud operations retain their existing limits.
+
+Library callers can parse a prefix of up to 65,537 bytes with
+`parse_stream_header`, then call `binary_stream(header)`. Starting at
+`header.data_offset`, read `stream.next_size()` bytes and pass the view to
+`stream.consume`. A returned block exposes records and typed fields. Drop
+blocks after use. When `next_size()` returns zero, probe for EOF and call
+`stream.finish(eof=...)`. File I/O remains the caller's responsibility.
+Point counts fit signed 32-bit integers. Payload lengths use signed 64-bit
+integers. The whole-cloud parser and constructors retain their limits.
+
 ## Compatibility
 
 | Area | Supported behavior |

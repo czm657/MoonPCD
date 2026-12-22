@@ -30,6 +30,9 @@ pub fn from_rows(
   meta : Metadata,
   rows : Array[Array[Value]],
 ) -> Cloud raise PcdError {
+  guard meta.points <= 67108864 / meta.layout.stride else {
+    raise Limit("packed payload exceeds 64 MiB")
+  }
   guard rows.length() == meta.points else {
     raise Invalid(
       "PointCountMismatch: expected \{meta.points}, got \{rows.length()}",

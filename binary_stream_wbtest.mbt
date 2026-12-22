@@ -1,0 +1,71 @@
+///|
+async test "stream records agree with whole-cloud decode across blocks" {
+  let bytes = @fs.read_binary("testdata/mixed_binary.pcd")
+  let header = parse_stream_header(bytes)
+  let cloud = decode(bytes)
+  let stream = binary_stream(header, block_bytes=114)
+  stream.check_size(152L)
+  assert_eq(stream.next_size(), 114)
+  let first = stream.consume(bytes[207:321])
+  assert_eq(first.points, 3)
+  assert_eq(first.first_point, 0)
+  assert_eq(first.get(1, "time"), cloud.get(1, "time"))
+  assert_eq(
+    first.get(1, "descriptor", component=2),
+    cloud.get(1, "descriptor", component=2),
+  )
+  assert_eq(first.records(), cloud.records()[:114])
+  let last = stream.consume(bytes[321:])
+  assert_eq(last.first_point, 3)
+  assert_eq(last.points, 1)
+  assert_eq(last.get(0, "ring"), cloud.get(3, "ring"))
+  assert_eq(stream.next_size(), 0)
+  stream.finish(eof=true)
+  let trailing = Ok(stream.finish(eof=false)) catch { error => Err(error) }
+  assert_true(trailing is Err(Invalid(_)))
+}
+
+///|
+test "wide payload arithmetic and bounded whole-cloud constructors" {
+  let bytes = b"VERSION .7\nFIELDS v\nSIZE 8\nTYPE F\nWIDTH 2147483647\nHEIGHT 1\nPOINTS 2147483647\nDATA binary\n"
+  let header = parse_stream_header(bytes)
+  let stream = binary_stream(header)
+  assert_eq(stream.payload_size, 17179869176L)
+  assert_eq(stream.next_size(), 1048576)
+  for size in [17179869175L, 17179869177L] {
+    let wrong = Ok(stream.check_size(size)) catch { error => Err(error) }
+    assert_true(wrong is Err(Invalid(_)))
+  }
+  let incomplete = Ok(stream.finish(eof=true)) catch { error => Err(error) }
+  assert_true(incomplete is Err(Invalid(_)))
+  let old_header = Ok(parse_header(bytes)) catch { error => Err(error) }
+  assert_true(old_header is Err(Limit(_)))
+  let constructed = Ok(from_rows(header.meta, [])) catch { error => Err(error) }
+  assert_true(constructed is Err(Limit(_)))
+  let overflow = Ok(
+    parse_stream_header(
+      b"VERSION .7\nFIELDS v\nSIZE 8\nTYPE F\nWIDTH 2147483647\nHEIGHT 2\nPOINTS 2147483647\nDATA binary\n",
+    ),
+  ) catch {
+    error => Err(error)
+  }
+  assert_true(overflow is Err(Limit(_)))
+}
+
+///|
+test "truncated and infinite block do not advance the stream" {
+  let header = parse_stream_header(
+    b"VERSION .7\nFIELDS v\nSIZE 4\nTYPE F\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA binary\n",
+  )
+  let stream = binary_stream(header, block_bytes=4)
+  let first = stream.consume(b"\x00\x00\xc0\x7f"[:])
+  assert_true(first.get(0, "v") is Single(x) && x.is_nan())
+  let short = Ok(stream.consume(b"\x00\x00"[:])) catch { error => Err(error) }
+  assert_true(short is Err(Invalid(_)))
+  let infinity = Ok(stream.consume(b"\x00\x00\x80\xff"[:])) catch {
+    error => Err(error)
+  }
+  assert_true(infinity is Err(Invalid("point 2 v[0]: infinity")))
+  assert_eq(stream.consume(b"\x00\x00\x00\x00"[:]).first_point, 1)
+  stream.finish(eof=true)
+}

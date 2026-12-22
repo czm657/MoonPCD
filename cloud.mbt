@@ -73,51 +73,90 @@ pub fn Cloud::get(
   name : String,
   component~ : Int32 = 0,
 ) -> Value raise PcdError {
-  guard point >= 0 && point < self.meta.points else {
+  record_value(
+    self.data,
+    self.meta.layout,
+    self.meta.points,
+    point,
+    name,
+    component,
+  )
+}
+
+///|
+fn record_value(
+  data : BytesView,
+  layout : Layout,
+  points : Int32,
+  point : Int32,
+  name : String,
+  component : Int32,
+) -> Value raise PcdError {
+  guard point >= 0 && point < points else {
     raise Invalid("point index \{point} out of range")
   }
-  guard self.meta.layout.field(name) is Some(field) else {
+  guard layout.field(name) is Some(field) else {
     raise Invalid("unknown field: \{name}")
   }
   guard component >= 0 && component < field.count else {
     raise Invalid("component \{component} out of range for \{name}")
   }
-  let offset = point * self.meta.layout.stride +
+  let offset = point * layout.stride +
     field.offset +
     component * field.scalar.size()
-  load_value(self.data, offset, field.scalar)
+  load_value(data, offset, field.scalar)
 }
 
 ///|
-fn decode_binary(meta : Metadata, bytes : BytesView) -> Cloud raise PcdError {
-  let expected = meta.points * meta.layout.stride
-  if bytes.length() != expected {
-    let why = if bytes.length() < expected {
+fn validate_binary_size(
+  expected : Int64,
+  actual : Int64,
+) -> Unit raise PcdError {
+  if actual != expected {
+    let why = if actual < expected {
       "TruncatedPayload"
     } else {
       "TrailingData"
     }
-    raise Invalid("\{why}: expected \{expected} bytes, got \{bytes.length()}")
+    raise Invalid("\{why}: expected \{expected} bytes, got \{actual}")
   }
+}
+
+///|
+fn validate_binary_values(
+  layout : Layout,
+  bytes : BytesView,
+  points : Int32,
+  first_point : Int32,
+) -> Unit raise PcdError {
   // Check floating fields once. Keep the original NaN payloads for binary output.
-  for f in meta.layout.fields() {
+  for f in layout.fields() {
     if f.scalar != F32 && f.scalar != F64 {
       continue
     }
-    for p in 0..<meta.points {
+    for p in 0..<points {
       for k in 0..<f.count {
-        let pos = p * meta.layout.stride + f.offset + k * f.scalar.size()
+        let pos = p * layout.stride + f.offset + k * f.scalar.size()
         let infinite = match load_value(bytes, pos, f.scalar) {
           Single(x) => x.is_inf()
           Real(x) => x.is_inf()
           _ => false
         }
         if infinite {
-          raise Invalid("point \{p+1} \{f.name}[\{k}]: infinity")
+          raise Invalid("point \{first_point+p+1} \{f.name}[\{k}]: infinity")
         }
       }
     }
   }
+}
+
+///|
+fn decode_binary(meta : Metadata, bytes : BytesView) -> Cloud raise PcdError {
+  validate_binary_size(
+    meta.points.to_int64() * meta.layout.stride.to_int64(),
+    bytes.length().to_int64(),
+  )
+  validate_binary_values(meta.layout, bytes, meta.points, 0)
   { meta, data: bytes, }
 }
 

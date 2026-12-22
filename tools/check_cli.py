@@ -66,7 +66,7 @@ def check_directory_validation():
         records, summary = run_batch("check-dir", root, code=2)
         assert summary["invalid"] == 1 and summary["ok"] == 3
         assert "TruncatedPayload" in records["a-truncated.pcd"]["message"]
-        (root / "large.pcd").touch()
+        (root / "large.pcd").write_bytes((DATA / "mixed_ascii.pcd").read_bytes())
         with (root / "large.pcd").open("r+b") as stream:
             stream.truncate(128 * 1024 * 1024 + 1)
         records, summary = run_batch("check-dir", root, code=3)
@@ -195,6 +195,29 @@ def check_inspection():
     run("check", DATA / "missing.pcd", code=1)
     run("check", code=1)
     assert "usage" in run("--help")
+
+
+def check_stream_validation():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "blocks.pcd"
+        # One more record than a 1 MiB block. The float starts at offset one.
+        points = 1024 * 1024 // 5 + 1
+        header = (
+            f"VERSION .7\r\nFIELDS ring x\r\nSIZE 1 4\r\nTYPE U F\r\n"
+            f"WIDTH {points}\r\nHEIGHT 1\r\nPOINTS {points}\r\nDATA binary\r\n"
+        ).encode("ascii")
+        body = struct.pack("<Bf", 32, -0.0) * (points - 1)
+        path.write_bytes(header + body + struct.pack("<BI", 3, 0x7fc01234))
+        assert "OK" in run("check", path)
+        records, summary = run_batch("check-dir", root)
+        assert records["blocks.pcd"]["status"] == "ok" and summary["ok"] == 1
+        path.write_bytes(header + body + struct.pack("<Bf", 3, float("inf")))
+        assert f"point {points} x[0]: infinity" in run("check", path, code=2)
+        path.write_bytes(header + body)
+        assert "TruncatedPayload" in run("check", path, code=2)
+        path.write_bytes(header + body + b"\0" * 6)
+        assert "TrailingData" in run("check", path, code=2)
 
 
 def check_conversion():
@@ -499,4 +522,5 @@ if __name__ == "__main__":
     check_named_comparison()
     check_directory_validation()
     check_directory_comparison()
+    check_stream_validation()
     print("CLI single-file and directory checks passed")

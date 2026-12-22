@@ -49,7 +49,7 @@ fn print_difference(difference : @pcd.Difference) -> Unit {
 
 ///|
 async fn read_diff_input(path : String) -> @pcd.Cloud {
-  @pcd.decode(read_input(path, false)) catch {
+  @pcd.decode(read_input(path)) catch {
     err => exit_with_error(path, err)
   }
 }

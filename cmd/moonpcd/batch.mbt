@@ -134,8 +134,7 @@ fn print_batch_problem(
 ///|
 async fn check_batch_file(root : String, path : String) -> BatchProblem? {
   try {
-    let input = read_input(batch_path(root, path), false, follow_symlink=false)
-    @pcd.validate(input)
+    validate_input(batch_path(root, path), follow_symlink=false)
     None
   } catch {
     err => Some(batch_problem(err))

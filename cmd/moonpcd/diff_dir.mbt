@@ -36,7 +36,7 @@ async fn batch_decode(
     return Ok(None)
   }
   try {
-    let input = read_input(batch_path(root, path), false, follow_symlink=false)
+    let input = read_input(batch_path(root, path), follow_symlink=false)
     Ok(Some(@pcd.decode(input)))
   } catch {
     err => Err(batch_problem(err))

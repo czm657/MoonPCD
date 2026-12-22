@@ -32,10 +32,24 @@ pub fn metadata(
   height : Int32,
   viewpoint~ : Array[Double] = [0, 0, 0, 1, 0, 0, 0],
 ) -> Metadata raise PcdError {
+  checked_metadata(layout, width, height, viewpoint, whole_cloud=true)
+}
+
+///|
+fn checked_metadata(
+  layout : Layout,
+  width : Int32,
+  height : Int32,
+  viewpoint : Array[Double],
+  whole_cloud~ : Bool,
+) -> Metadata raise PcdError {
   guard width >= 0 && height >= 0 else { raise Invalid("negative dimensions") }
   guard width > 0 && height > 0 else { raise Unsupported("empty cloud") }
-  guard width <= 67108864 / layout.stride / height else {
+  guard !whole_cloud || width <= 67108864 / layout.stride / height else {
     raise Limit("packed payload exceeds 64 MiB")
+  }
+  guard width <= 2147483647 / height else {
+    raise Limit("point count exceeds 2147483647")
   }
   guard viewpoint.length() == 7 else {
     raise Invalid("VIEWPOINT requires 7 numbers")
@@ -117,6 +131,7 @@ fn scalar_type(t : String, size : Int32) -> Scalar raise PcdError {
 fn parse_lines(
   rows : Array[Array[String]],
   offset : Int32,
+  stream_binary : Bool,
 ) -> Header raise PcdError {
   let mut index = 0
   fn take(key : String, size : Int32) -> Array[String] raise PcdError {
@@ -158,7 +173,7 @@ fn parse_lines(
   let schema = layout(specs)
   let width = natural(take("WIDTH", 1)[1], "WIDTH")
   let height = natural(take("HEIGHT", 1)[1], "HEIGHT")
-  let meta = if index < rows.length() && rows[index][0] == "VIEWPOINT" {
+  let viewpoint = if index < rows.length() && rows[index][0] == "VIEWPOINT" {
     let row = take("VIEWPOINT", 7)
     let pose = []
     for i in 1..<=7 {
@@ -167,21 +182,28 @@ fn parse_lines(
       }
       pose.push(x)
     }
-    metadata(schema, width, height, viewpoint=pose)
+    pose
   } else {
-    metadata(schema, width, height)
+    [0, 0, 0, 1, 0, 0, 0]
   }
   let points = natural(take("POINTS", 1)[1], "POINTS")
-  guard points == meta.points else {
-    raise Invalid(
-      "ShapeMismatch: WIDTH * HEIGHT = \{meta.points}, POINTS = \{points}",
-    )
-  }
   let encoding = match take("DATA", 1)[1] {
     "binary" => Binary
     "ascii" => Ascii
     "binary_compressed" => BinaryCompressed
     other => raise Unsupported("UnsupportedEncoding: \{other}")
+  }
+  let meta = checked_metadata(
+    schema,
+    width,
+    height,
+    viewpoint,
+    whole_cloud=!(stream_binary && encoding == Binary),
+  )
+  guard points == meta.points else {
+    raise Invalid(
+      "ShapeMismatch: WIDTH * HEIGHT = \{meta.points}, POINTS = \{points}",
+    )
   }
   { meta, encoding, data_offset: offset, }
 }
@@ -189,6 +211,21 @@ fn parse_lines(
 ///|
 /// Parse only the PCD header. Never scan the first payload byte as whitespace.
 pub fn parse_header(data : Bytes) -> Header raise PcdError {
+  parse_header_impl(data, false)
+}
+
+///|
+/// Parse a bounded prefix for streaming. Only binary bypasses the whole-cloud
+/// payload limit. Dimensions and point indexes still fit Int32.
+pub fn parse_stream_header(data : Bytes) -> Header raise PcdError {
+  parse_header_impl(data, true)
+}
+
+///|
+fn parse_header_impl(
+  data : Bytes,
+  stream_binary : Bool,
+) -> Header raise PcdError {
   let rows = []
   let mut start = 0
   for i in 0..<data.length() {
@@ -211,7 +248,7 @@ pub fn parse_header(data : Bytes) -> Header raise PcdError {
     let row = words(line, 257, "header at byte \{i-line.length()}")
     rows.push(row)
     if row[0] == "DATA" {
-      return parse_lines(rows, start)
+      return parse_lines(rows, start, stream_binary)
     }
     if rows.length() >= 10 {
       raise Invalid("missing or out-of-order DATA")

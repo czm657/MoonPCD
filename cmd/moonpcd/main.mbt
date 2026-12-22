@@ -50,28 +50,8 @@ fn describe(h : @pcd.Header) -> Unit {
 }
 
 ///|
-/// Read from a single handle, imposing a hard bound even if the file grows.
-async fn read_input(
-  path : String,
-  header_only : Bool,
-  follow_symlink~ : Bool = true,
-) -> Bytes {
-  guard @fs.kind(path, follow_symlink~) == Regular else {
-    fail("expected a regular file")
-  }
-  let f = @fs.open(path, mode=ReadOnly)
-  defer f.close()
-  let size = f.size()
-  if header_only && size > 65536L {
-    return f.read_exactly(65537)
-  }
-  guard size <= 134217728L else { raise @pcd.Limit("input exceeds 128 MiB") }
-  f.read_exactly(size.to_int())
-}
-
-///|
 async fn read_cloud_with_encoding(path : String) -> (@pcd.Cloud, @pcd.Encoding) {
-  let input = read_input(path, false)
+  let input = read_input(path)
   let mode = @pcd.parse_header(input).encoding
   (@pcd.decode(input), mode)
 }
@@ -86,9 +66,13 @@ fn box_coordinate(token : String) -> Double raise @pcd.PcdError {
 ///|
 async fn execute(args : Array[String]) -> Unit {
   match args {
-    [_, "info", path] => describe(@pcd.parse_header(read_input(path, true)))
+    [_, "info", path] => {
+      let file = open_input(path)
+      defer file.close()
+      describe(read_pcd_header(file, file.size()))
+    }
     [_, "check", path] => {
-      @pcd.validate(read_input(path, false))
+      validate_input(path)
       println("\{path}: OK")
     }
     [_, "check-dir", root] => run_check_dir(root, false)
@@ -103,7 +87,7 @@ async fn execute(args : Array[String]) -> Unit {
           @env.exit(1)
         }
       }
-      let c = @pcd.decode(read_input(source, false))
+      let c = @pcd.decode(read_input(source))
       let output = @pcd.encode(c, format)
       save_new(dest, output)
       println("\{dest}: wrote \{c.meta.points} points (\{mode})")
@@ -123,7 +107,7 @@ async fn execute(args : Array[String]) -> Unit {
       )
     }
     [_, "stats", source, .. names] =>
-      print_stats(@pcd.decode(read_input(source, false)), names)
+      print_stats(@pcd.decode(read_input(source)), names)
     [_, "crop", source, dest, "--box", xmin, ymin, zmin, xmax, ymax, zmax] => {
       let minimum = (
         box_coordinate(xmin),

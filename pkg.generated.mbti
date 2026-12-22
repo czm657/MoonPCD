@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn binary_stream(Header, block_bytes? : Int32) -> BinaryStream raise PcdError
+
 pub fn decode(Bytes) -> Cloud raise PcdError
 
 pub fn encode(Cloud, Encoding) -> Bytes raise PcdError
@@ -18,6 +20,8 @@ pub fn metadata(Layout, Int32, Int32, viewpoint? : Array[Double]) -> Metadata ra
 
 pub fn parse_header(Bytes) -> Header raise PcdError
 
+pub fn parse_stream_header(Bytes) -> Header raise PcdError
+
 pub fn validate(Bytes) -> Unit raise PcdError
 
 // Errors
@@ -29,6 +33,24 @@ pub(all) suberror PcdError {
 }
 
 // Types and methods
+pub struct BinaryBlock {
+  first_point : Int32
+  points : Int32
+  // private fields
+}
+pub fn BinaryBlock::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
+pub fn BinaryBlock::records(Self) -> BytesView
+
+pub struct BinaryStream {
+  meta : Metadata
+  payload_size : Int64
+  // private fields
+}
+pub fn BinaryStream::check_size(Self, Int64) -> Unit raise PcdError
+pub fn BinaryStream::consume(Self, BytesView) -> BinaryBlock raise PcdError
+pub fn BinaryStream::finish(Self, eof~ : Bool) -> Unit raise PcdError
+pub fn BinaryStream::next_size(Self) -> Int32
+
 pub struct Cloud {
   meta : Metadata
   // private fields
