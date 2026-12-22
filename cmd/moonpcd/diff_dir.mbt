@@ -27,23 +27,6 @@ fn unseen_path(inventory : Map[String, BatchEntry], path : String) -> Bool {
 }
 
 ///|
-async fn batch_decode(
-  root : String,
-  path : String,
-  present : Bool,
-) -> Result[@pcd.Cloud?, BatchProblem] {
-  if !present {
-    return Ok(None)
-  }
-  try {
-    let input = read_input(batch_path(root, path), follow_symlink=false)
-    Ok(Some(@pcd.decode(input)))
-  } catch {
-    err => Err(batch_problem(err))
-  }
-}
-
-///|
 fn put_side_problem(
   record : Map[String, Json],
   side : String,
@@ -128,15 +111,25 @@ async fn diff_batch_file(
   tally : DiffBatchTally,
   jsonl : Bool,
 ) -> Unit {
-  let expected = batch_decode(expected_root, path, expected_present)
-  let actual = batch_decode(actual_root, path, actual_present)
-  let comparison = match (expected, actual) {
-    (Ok(Some(a)), Ok(Some(b))) =>
-      Some(a.compare(b, by_name~, max_details=limit))
-    _ => None
+  let expected = if expected_present {
+    Some(batch_path(expected_root, path))
+  } else {
+    None
   }
-  let status = match comparison {
-    Some(c) => if c.difference_count == 0 { "equal" } else { "different" }
+  let actual = if actual_present {
+    Some(batch_path(actual_root, path))
+  } else {
+    None
+  }
+  let pair = compare_paths(
+    expected,
+    actual,
+    limit,
+    by_name,
+    follow_symlink=false,
+  )
+  let status = match pair.comparison {
+    Some(c) => if c.difference_count == 0L { "equal" } else { "different" }
     None if unverified => "unverified"
     None if !actual_present => "missing"
     None if !expected_present => "extra"
@@ -159,14 +152,19 @@ async fn diff_batch_file(
   if !jsonl {
     println("\{Json::string(path).stringify()}: \{status}")
   }
-  for (side, result) in [("expected", expected), ("actual", actual)] {
-    if result is Err(problem) {
+  for
+    (side, error) in [
+      ("expected", pair.expected_error),
+      ("actual", pair.actual_error),
+    ] {
+    if error is Some(error) {
+      let problem = batch_problem(error)
       tally.input_errors += 1
       tally.code = batch_exit_code(tally.code, problem.code)
       put_side_problem(record, side, problem, jsonl)
     }
   }
-  if comparison is Some(c) {
+  if pair.comparison is Some(c) {
     if jsonl {
       record["difference_count"] = Json::number(c.difference_count.to_double())
       record["points_compared"] = Json::boolean(c.points_compared)

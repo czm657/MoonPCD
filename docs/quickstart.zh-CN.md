@@ -117,8 +117,9 @@ mkdir "$converted/nested"
 
 退出码沿用目录校验的 0–3。只有缺帧、多帧或内容不同，且没有输入或扫描错误时，
 返回 4。两边均没有候选文件时返回 1，一边为空而另一边有有效帧时返回 4。
-批量比对在内存中保留路径清单，每次解码一对文件。两批目录应在写入结束后检查，
-`diff-dir` 的每个输入仍受整云 API 的 64 MiB 点记录和 128 MiB 文件上限约束。
+批量比对在内存中保留路径清单，每次处理一对文件。两侧都是 binary 时逐块比对，
+缺帧或多帧时也逐块校验已找到的 binary 帧。混合编码的配对沿用整云上限。
+两批目录应在写入结束后检查。
 
 ### 复现千帧回归
 
@@ -148,9 +149,9 @@ Actions 在每次 Native CI 中运行同一检查。
 
 对未压缩的小端 `DATA binary`，`info` 可读取大文件的头部，
 `check`、`check-dir` 和 `stats` 每次读取最多 1 MiB 的完整点记录。
-两侧都是 binary 时，`diff` 也逐块比较，支持默认严格模式和 `--by-name`。
+两侧都是 binary 时，`diff` 和 `diff-dir` 也逐块比较，支持默认严格模式和 `--by-name`。
 点值差异和无穷值错误使用从 1 开始的全局点号。NaN 比较位置，统计时单独计数。
-大文件比对最多保留 10,000 条差异明细，`--limit 0` 仍统计所有差异。
+大文件比对每对最多保留 10,000 条差异明细，`--limit 0` 仍统计所有差异。
 
 ```sh
 moon build --target native --release
@@ -161,7 +162,7 @@ python3 tools/benchmark_stream.py --mib 100 1024
 `--mib 1` 快速试跑。[数据规格、峰值 RSS 与错误定位记录](stream-benchmark.zh-CN.md)
 
 请在文件写入完成后运行。流式 binary 点数最多为 2,147,483,647，文件长度
-以 64 位整数计算。ASCII、binary_compressed、混合编码比对、`diff-dir`、
+以 64 位整数计算。ASCII、binary_compressed、混合编码比对、
 `convert`、`select` 和 `crop` 保留整云上限。
 
 ## 支持范围

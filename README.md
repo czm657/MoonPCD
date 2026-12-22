@@ -163,7 +163,8 @@ paths. It reports missing and extra files, input failures, and schema or value
 differences. Strict comparison is the default. Use `--by-name` to align
 reordered fields and `--limit N` to control the number of details per pair.
 Add `--jsonl` for file records and a final summary. The CLI indexes paths
-and decodes one pair at a time.
+and processes one pair at a time. Two binary inputs are streamed, and an
+unpaired binary file is validated by block.
 
 See the [batch comparison example and output fields](docs/quickstart.zh-CN.md#目录批量比对).
 
@@ -254,9 +255,9 @@ for 100 MiB and 1 GiB files.
 `info`, `check`, `check-dir` and `stats` accept large little-endian `DATA binary`
 files. Validation runs in record-aligned blocks of at most 1 MiB. It checks
 the exact payload length and rejects infinity, with the original point
-number in the error. `diff` streams when both inputs are binary, with strict
+number in the error. `diff` and `diff-dir` stream when both inputs are binary, with strict
 and `--by-name` comparison and up to 10,000 retained details for large files.
-Mixed-encoding comparisons, `diff-dir`, `convert`, `crop` and `select`
+Mixed-encoding comparisons, `convert`, `crop` and `select`
 retain the whole-cloud limits.
 
 Library callers can parse a prefix of up to 65,537 bytes with

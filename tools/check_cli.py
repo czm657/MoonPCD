@@ -227,7 +227,11 @@ def check_stream_validation():
 
 def check_stream_comparison():
     with tempfile.TemporaryDirectory() as tmp:
-        left, right = (Path(tmp) / f"{name}.pcd" for name in ("left", "right"))
+        expected, actual = (Path(tmp) / side for side in ("expected", "actual"))
+        left, right = (root / "nested" / "frame.pcd" for root in (expected, actual))
+        for path in (left, right):
+            path.parent.mkdir(parents=True)
+        relpath = "nested/frame.pcd"
         points = 1024 * 1024 // 13 + 2
         tail = f"WIDTH {points}\nHEIGHT 1\nPOINTS {points}\nDATA binary\n".encode("ascii")
         prefix = b"VERSION .7\n"
@@ -237,9 +241,14 @@ def check_stream_comparison():
         body = bytearray(struct.pack("<IIIB", 0x80000000, 0, 0x7fc01234, 7) * points)
         right.write_bytes(right_header + body)
         args = ("diff", left, right)
+        batch_args = ("diff-dir", expected, actual)
         assert run(*args, "--by-name").strip() == f"equal: {points} points"
         strict = run(*args, code=4)
         assert "point values skipped" in strict and "differences: 2" in strict
+        records, summary = run_batch(*batch_args, code=4)
+        assert not records[relpath]["points_compared"] and summary["different"] == 1
+        records, summary = run_batch(*batch_args, "--by-name")
+        assert records[relpath]["points_compared"] and summary["equal"] == 1
         body[12] = 8
         struct.pack_into("<I", body, (points - 1) * 13 + 4, 0x80000000)
         right.write_bytes(right_header + body)
@@ -249,10 +258,53 @@ def check_stream_comparison():
             "differences: 2 (shown 2)",
         ]
         assert run(*args, "--by-name", "--limit", "0", code=4).strip() == "differences: 2 (shown 0)"
+        records, _ = run_batch(*batch_args, "--by-name", "--limit", "1", code=4)
+        assert records[relpath]["difference_count"] == 2
+        assert [detail["point"] for detail in records[relpath]["details"]] == [1]
+        records, _ = run_batch(*batch_args, "--by-name", code=4)
+        assert records[relpath]["details"][-1]["point"] == points
         struct.pack_into("<f", body, (points - 1) * 13 + 8, float("inf"))
         right.write_bytes(right_header + body)
         # A declaration mismatch still validates both payloads through EOF.
         assert f"{right}: point {points} descriptor[2]: infinity" in run(*args, code=2)
+        # An early error on the expected side still exposes a later actual error.
+        with left.open("r+b") as stream:
+            stream.seek(len(left_header) + 1)
+            stream.write(struct.pack("<f", float("-inf")))
+        (expected / "unpaired.pcd").write_bytes(left_header + b"\0")
+        (actual / "extra.pcd").write_bytes((DATA / "mixed_binary.pcd").read_bytes())
+        for root in (expected, actual):
+            (root / "z.pcd").write_bytes((DATA / "mixed_ascii.pcd").read_bytes())
+        records, summary = run_batch(*batch_args, "--by-name", code=2)
+        assert (summary["equal"], summary["missing"], summary["extra"], summary["error"]) == (1, 1, 1, 1)
+        assert summary["input_errors"] == 3
+        assert "point 1 descriptor[0]: infinity" in records[relpath]["expected_error"]["message"]
+        assert f"point {points} descriptor[2]: infinity" in records[relpath]["actual_error"]["message"]
+        assert "TruncatedPayload" in records["unpaired.pcd"]["expected_error"]["message"]
+        assert records["extra.pcd"]["status"] == "extra" and records["z.pcd"]["status"] == "equal"
+
+
+def check_large_directory_comparison():
+    with tempfile.TemporaryDirectory() as tmp:
+        expected, actual = (Path(tmp) / side for side in ("expected", "actual"))
+        points = 64 * 1024 * 1024 + 1
+        header = (
+            f"VERSION .7\nFIELDS ring\nSIZE 1\nTYPE U\n"
+            f"WIDTH {points}\nHEIGHT 1\nPOINTS {points}\nDATA binary\n"
+        ).encode("ascii")
+        for root in (expected, actual):
+            root.mkdir()
+            with (root / "paired.pcd").open("wb") as stream:
+                stream.write(header)
+                # Sparse zero records keep the CI fixture cheap on disk.
+                stream.truncate(len(header) + points)
+        args = ("diff-dir", expected, actual, "--by-name")
+        records, summary = run_batch(*args)
+        assert summary["equal"] == 1 and records["paired.pcd"]["difference_count"] == 0
+        (actual / "paired.pcd").rename(actual / "extra.pcd")
+        records, summary = run_batch(*args, code=4)
+        assert summary["missing"] == summary["extra"] == 1 and summary["input_errors"] == 0
+        assert records["paired.pcd"]["status"] == "missing" and records["extra.pcd"]["status"] == "extra"
 
 
 def check_conversion():
@@ -559,4 +611,5 @@ if __name__ == "__main__":
     check_directory_comparison()
     check_stream_validation()
     check_stream_comparison()
+    check_large_directory_comparison()
     print("CLI single-file and directory checks passed")

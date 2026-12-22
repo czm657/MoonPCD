@@ -68,6 +68,15 @@ async fn validate_input(path : String, follow_symlink~ : Bool = true) -> Unit {
   defer file.close()
   let size = file.size()
   let header = read_pcd_header(file, size)
+  validate_open_input(file, size, header)
+}
+
+///|
+async fn validate_open_input(
+  file : @fs.File,
+  size : Int64,
+  header : @pcd.Header,
+) -> Unit {
   if header.encoding == Binary {
     let (stream, payload) = start_binary(file, size, header)
     drain_binary(stream, payload)

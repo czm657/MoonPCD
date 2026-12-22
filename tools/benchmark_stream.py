@@ -109,6 +109,13 @@ def benchmark(cli, root, mib):
 
     assert run("diff_strict", "diff", left, left).strip() == f"equal: {points} points"
     assert run("diff_named", "diff", left, right, "--by-name").strip() == f"equal: {points} points"
+    directories = ("diff-dir", left.parent, right.parent, "--jsonl")
+    strict = run("diff_dir_strict", *directories, code=4).splitlines()
+    file, summary = map(json.loads, strict)
+    assert summary["different"] == 1 and not file["points_compared"]
+    named = run("diff_dir_named", *directories, "--by-name").splitlines()
+    file, summary = map(json.loads, named)
+    assert summary["equal"] == 1 and file["difference_count"] == 0
     last_ring = (points - 1) % 512
     patch_field(right, right_header, points - 1, "ring", struct.pack("<H", last_ring + 1))
     changed = run("diff_last_point", "diff", left, right, "--by-name", code=4).splitlines()
@@ -116,6 +123,10 @@ def benchmark(cli, root, mib):
         f"point {points} ring: expected {last_ring}, actual {last_ring + 1}",
         "differences: 1 (shown 1)",
     ]
+    batch_changed = run("diff_dir_last_point", *directories, "--by-name", code=4).splitlines()
+    file, summary = map(json.loads, batch_changed)
+    assert summary["different"] == 1 and file["path"] == "frame.pcd"
+    assert file["difference_count"] == 1 and file["details"][0]["point"] == points
     patch_field(right, right_header, points - 1, "descriptor", struct.pack("<f", float("inf")), component=2)
     invalid = run("check_last_point", "check", right, code=2)
     assert invalid.endswith(f"point {points} descriptor[2]: infinity\n")
