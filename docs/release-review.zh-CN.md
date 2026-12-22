@@ -1,6 +1,6 @@
 # MoonPCD 0.1.0 发布审核
 
-本次候选在 `7f8536d` 的 MIT 版本上准备。Git 提交、Mooncakes 发布和 Pages 部署各自等待授权。当前交付为本地 ZIP、文档和静态站点候选。
+`0.1.0` 的发布材料从 `7f8536d` 的 MIT 版本开始准备。本文保留本地 ZIP、文档、静态站点的检查和发布流程。
 
 ## Mooncakes 候选与预检
 
@@ -26,11 +26,9 @@ moon view czm657 --json
 
 `check_package.py` 检查实际 ZIP 内的许可证、清单与文档文件，并从归档的 API 文档抽取示例在全新的 Native 和 JS 消费者中执行。它还在解包目录运行 CLI 差异示例和质心示例。验证需要已安装的 MoonBit、Python 3 和 Node.js。`moon doc` 在 `_build/doc/` 下生成包索引、公开签名与源码文档。
 
-公开注册表对上述三个查询返回 HTTP 404。此时没有查到包、版本或用户的公开记录。查询无法确认 `czm657` 命名空间可注册或由 GitHub 账号持有人控制。[MoonBit 发布与元数据说明](https://docs.moonbitlang.com/en/stable/toolchain/moon/package-manage-tour.html)
+初次审核时，公开注册表对上述三个查询返回 HTTP 404。发布前用 `moon whoami` 核对登录身份，再查询目标版本是否已存在。公开查询的 404 无法确认命名空间的控制权。[MoonBit 发布与元数据说明](https://docs.moonbitlang.com/en/stable/toolchain/moon/package-manage-tour.html)
 
-### 用户授权后才执行的操作
-
-以下操作尚未执行。
+### 正式发布流程
 
 1. 按授权范围提交这组本地改动。若授权推送，等待对应提交的 CI，核对审核内容与最终归档一致。
 2. 由有权使用 `czm657` 命名空间的账号在 Mooncakes 登录或注册，并核对 `moon whoami`。凭据由官方工具保存在用户环境中。若命名空间不一致或目标版本已存在，先重新审核包名或版本。
@@ -46,11 +44,9 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory _build/pages-preview
 
 访问 `http://127.0.0.1:8765/MoonPCD/`。部署根目录为 `_build/pages-preview/MoonPCD/`，其中有独立 `index.html`、`.nojekyll` 和许可文件。Windows 可直接打开 `index.html`。离线版另在 `_build/moonpcd-viewer.html`。
 
-### 用户授权后才启用的 Pages 操作
+### 手动部署流程
 
-以下操作尚未执行。
-
-1. 审核 `integrations/viewer/pages-workflow.yml.example`。在得到提交和部署流程授权后，才将模板复制为 `.github/workflows/pages.yml`。模板仅支持在 `main` 手动触发。
+1. 审核 [Pages 工作流](../.github/workflows/pages.yml)。它仅支持在 `main` 手动触发。
 2. 用户授权更改仓库设置后，在 **Settings → Pages** 选择 **GitHub Actions**，确认公开范围和默认项目路径。
 3. 在收到部署授权后，从 Actions 手动运行部署，按部署任务返回的 URL 检查站点。默认项目路径预计为 `https://czm657.github.io/MoonPCD/`，以实际部署结果为准。复验初始道路差异、窄屏、两份本地文件对比和浏览器的网络请求。
 

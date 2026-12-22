@@ -31,7 +31,7 @@ jobs:
           echo "$moon_home/bin" >> "$GITHUB_PATH"
       - name: Verify Pages is configured
         uses: actions/configure-pages@v5
-      - name: Build candidate
+      - name: Build static demo
         run: python3 integrations/viewer/build.py --pages
       - name: Upload static files
         uses: actions/upload-pages-artifact@v4
@@ -49,6 +49,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy reviewed demo
+      - name: Deploy static demo
         id: deployment
         uses: actions/deploy-pages@v4
