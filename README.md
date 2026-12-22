@@ -32,6 +32,11 @@ let last = cloud.get(1, "descriptor", component=2)
 let output = @pcd.encode(cloud, Binary)
 ```
 
+When importing from an indexed source, `@pcd.from_row_fn(meta, i => ...)`
+packs each row before requesting the next zero-based index. A producer may
+reuse one row array. The packed cloud still occupies memory and has the same
+size limit as `from_rows`.
+
 On the mixed sample, `ring` is unsigned 7 and `last` is a Float32 with value 6.
 Point and component indexes start at zero. Errors in file data use one-based
 point numbers. Use `parse_header` for metadata alone and `validate` to check

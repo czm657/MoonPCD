@@ -25,21 +25,41 @@ fn append_value(
 }
 
 ///|
+/// A streaming header may describe more bytes than a resident cloud allows.
+fn check_cloud_size(meta : Metadata) -> Unit raise PcdError {
+  guard meta.points <= 67108864 / meta.layout.stride else {
+    raise Limit("packed payload exceeds 64 MiB")
+  }
+}
+
+///|
 /// Build records in field order. Expand multi-component fields within each row.
 pub fn from_rows(
   meta : Metadata,
   rows : Array[Array[Value]],
 ) -> Cloud raise PcdError {
-  guard meta.points <= 67108864 / meta.layout.stride else {
-    raise Limit("packed payload exceeds 64 MiB")
-  }
+  check_cloud_size(meta)
   guard rows.length() == meta.points else {
     raise Invalid(
       "PointCountMismatch: expected \{meta.points}, got \{rows.length()}",
     )
   }
-  let buf = @buffer.Buffer()
-  for p, row in rows {
+  from_row_fn(meta, p => rows[p])
+}
+
+///|
+/// Build a cloud one row at a time without retaining an array of boxed rows.
+/// The callback is evaluated in point order, starting at zero, and may reuse
+/// its row array. The resulting packed cloud is still subject to the normal
+/// in-memory size limit. Errors stop construction before the next callback.
+pub fn from_row_fn(
+  meta : Metadata,
+  row_at : (Int32) -> Array[Value] raise PcdError,
+) -> Cloud raise PcdError {
+  check_cloud_size(meta)
+  let buf = @buffer.Buffer(capacity=meta.points * meta.layout.stride)
+  for p in 0..<meta.points {
+    let row = row_at(p)
     guard row.length() == meta.layout.components else {
       raise Invalid(
         "RowArity at point \{p+1}: expected \{meta.layout.components}, got \{row.length()}",
