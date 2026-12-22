@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn binary_statistics(Metadata, ArrayView[String]) -> BinaryStatistics raise PcdError
+
 pub fn binary_stream(Header, block_bytes? : Int32) -> BinaryStream raise PcdError
 
 pub fn decode(Bytes) -> Cloud raise PcdError
@@ -40,6 +42,12 @@ pub struct BinaryBlock {
 }
 pub fn BinaryBlock::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
 pub fn BinaryBlock::records(Self) -> BytesView
+
+pub struct BinaryStatistics {
+  // private fields
+}
+pub fn BinaryStatistics::add(Self, BinaryBlock) -> Unit raise PcdError
+pub fn BinaryStatistics::finish(Self) -> ArrayView[FieldStats] raise PcdError
 
 pub struct BinaryStream {
   meta : Metadata
@@ -96,6 +104,11 @@ pub struct Field {
   scalar : Scalar
   count : Int32
   offset : Int32
+}
+
+pub struct FieldStats {
+  field : Field
+  components : ArrayView[ComponentStats]
 }
 
 #derive(@debug.Debug)

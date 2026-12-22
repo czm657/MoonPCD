@@ -250,7 +250,7 @@ at 100,000 and 1,000,000 points.
 
 ## Stream uncompressed binary files
 
-`info`, `check` and `check-dir` accept large little-endian `DATA binary`
+`info`, `check`, `check-dir` and `stats` accept large little-endian `DATA binary`
 files. Validation runs in record-aligned blocks of at most 1 MiB. It checks
 the exact payload length and rejects infinity, with the original point
 number in the error. Whole-cloud operations retain their existing limits.
@@ -263,6 +263,8 @@ blocks after use. When `next_size()` returns zero, probe for EOF and call
 `stream.finish(eof=...)`. File I/O remains the caller's responsibility.
 Point counts fit signed 32-bit integers. Payload lengths use signed 64-bit
 integers. The whole-cloud parser and constructors retain their limits.
+For selected field statistics, create `binary_statistics(header.meta, names)`,
+call `add` on each validated block, then use `finish` after verifying EOF.
 
 ## Compatibility
 

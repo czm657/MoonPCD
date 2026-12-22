@@ -210,10 +210,15 @@ def check_stream_validation():
         body = struct.pack("<Bf", 32, -0.0) * (points - 1)
         path.write_bytes(header + body + struct.pack("<BI", 3, 0x7fc01234))
         assert "OK" in run("check", path)
+        assert run("stats", path, "x", "ring").splitlines() == [
+            f"x F32 finite={points - 1} nan=1 min=-0.0 max=-0.0",
+            f"ring U8 finite={points} nan=0 min=3 max=32",
+        ]
         records, summary = run_batch("check-dir", root)
         assert records["blocks.pcd"]["status"] == "ok" and summary["ok"] == 1
         path.write_bytes(header + body + struct.pack("<Bf", 3, float("inf")))
         assert f"point {points} x[0]: infinity" in run("check", path, code=2)
+        assert f"point {points} x[0]: infinity" in run("stats", path, "ring", code=2)
         path.write_bytes(header + body)
         assert "TruncatedPayload" in run("check", path, code=2)
         path.write_bytes(header + body + b"\0" * 6)

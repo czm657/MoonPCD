@@ -106,8 +106,7 @@ async fn execute(args : Array[String]) -> Unit {
         "\{dest}: wrote \{selected.meta.points} points, \{names.length()} fields",
       )
     }
-    [_, "stats", source, .. names] =>
-      print_stats(@pcd.decode(read_input(source)), names)
+    [_, "stats", source, .. names] => run_stats(source, names)
     [_, "crop", source, dest, "--box", xmin, ymin, zmin, xmax, ymax, zmax] => {
       let minimum = (
         box_coordinate(xmin),

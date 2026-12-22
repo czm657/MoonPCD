@@ -69,3 +69,31 @@ test "truncated and infinite block do not advance the stream" {
   assert_eq(stream.consume(b"\x00\x00\x00\x00"[:]).first_point, 1)
   stream.finish(eof=true)
 }
+
+///|
+async test "block statistics agree with whole-cloud field bounds" {
+  let bytes = @fs.read_binary("testdata/mixed_binary.pcd")
+  let header = parse_stream_header(bytes)
+  let stream = binary_stream(header, block_bytes=76)
+  let names = ["time", "descriptor", "ring"]
+  let stats = binary_statistics(header.meta, names[:])
+  let first = stream.consume(bytes[207:283])
+  let last = stream.consume(bytes[283:])
+  let out_of_order = Ok(stats.add(last)) catch { error => Err(error) }
+  assert_true(out_of_order is Err(Invalid(_)))
+  stats.add(first)
+  let incomplete = Ok(stats.finish()) catch { error => Err(error) }
+  assert_true(incomplete is Err(Invalid(_)))
+  stats.add(last)
+  stream.finish(eof=true)
+  let cloud = decode(bytes)
+  for i, result in stats.finish() {
+    assert_eq(result.field.name, names[i])
+    for j, component in cloud.field_stats(names[i]) {
+      let actual = result.components[j]
+      assert_eq(actual.bounds, component.bounds)
+      assert_eq(actual.finite_count, component.finite_count)
+      assert_eq(actual.nan_count, component.nan_count)
+    }
+  }
+}
