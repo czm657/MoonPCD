@@ -21,26 +21,37 @@ fn type_code(s : @pcd.Scalar) -> String {
 }
 
 ///|
-fn prepare(data : Bytes) -> (Json, Bytes) raise @pcd.PcdError {
-  let cloud = @pcd.decode(data)
-  let meta = cloud.meta
-  let stride = meta.layout.stride
+fn check_xyz(meta : @pcd.Metadata) -> Unit raise @pcd.PcdError {
   for axis in ["x", "y", "z"] {
     guard meta.layout.field(axis) is Some(f) && f.count == 1 else {
       raise @pcd.Invalid("预览需要单分量坐标字段 \{axis}")
     }
   }
-  let cap = (8388608 / stride).min(30000)
-  let count = meta.points.min(cap)
+}
+
+///|
+fn sample_count(meta : @pcd.Metadata) -> Int32 {
+  (8388608 / meta.layout.stride).min(30000).min(meta.points)
+}
+
+///|
+fn midpoint(i : Int32, total : Int32, count : Int32) -> Int32 {
+  ((2 * i + 1).to_int64() * total.to_int64() / (2 * count).to_int64()).to_int()
+}
+
+///|
+fn sample_records(cloud : @pcd.Cloud, indexes : Array[Int32]) -> Bytes {
+  let stride = cloud.meta.layout.stride
   let records = cloud.records()
-  let selected = @buffer.Buffer(capacity=count * stride)
-  for i in 0..<count {
-    // Midpoint of each equal-size interval in original point order.
-    let p = ((2 * i + 1).to_int64() *
-    meta.points.to_int64() /
-    (2 * count).to_int64()).to_int()
+  let selected = @buffer.Buffer(capacity=indexes.length() * stride)
+  for p in indexes {
     selected.write_bytesview(records[p * stride:(p + 1) * stride])
   }
+  selected.to_bytes()
+}
+
+///|
+fn fields_json(meta : @pcd.Metadata) -> Json {
   let fields : Array[Json] = meta.layout
     .fields()
     .iter()
@@ -55,15 +66,29 @@ fn prepare(data : Bytes) -> (Json, Bytes) raise @pcd.PcdError {
       field
     })
     .collect()
-  let info : Json = {
+  ToJson::to_json(fields)
+}
+
+///|
+fn preview_info(meta : @pcd.Metadata, count : Int32) -> Map[String, Json] {
+  {
     "points": ToJson::to_json(meta.points),
     "count": ToJson::to_json(count),
-    "stride": ToJson::to_json(stride),
+    "stride": ToJson::to_json(meta.layout.stride),
     "width": ToJson::to_json(meta.width),
     "height": ToJson::to_json(meta.height),
-    "fields": ToJson::to_json(fields),
+    "fields": fields_json(meta),
   }
-  (info, selected.to_bytes())
+}
+
+///|
+fn prepare(data : Bytes) -> (Json, Bytes) raise @pcd.PcdError {
+  let cloud = @pcd.decode(data)
+  let meta = cloud.meta
+  check_xyz(meta)
+  let count = sample_count(meta)
+  let indexes = Array::makei(count, i => midpoint(i, meta.points, count))
+  (Json::object(preview_info(meta, count)), sample_records(cloud, indexes))
 }
 
 ///|

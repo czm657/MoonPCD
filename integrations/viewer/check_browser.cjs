@@ -28,6 +28,109 @@ async function displayed(page, text) {
   await page.locator('#summary').filter({ hasText: text }).waitFor();
 }
 
+async function compare(page, before, after) {
+  await page.click('#compare');
+  await page.locator('#before-file').setInputFiles(before);
+  await page.locator('#after-file').setInputFiles(after);
+  await page.locator('#pair-form button[type=submit]').click();
+}
+
+async function diffStatus(page, text) {
+  await page.locator('#diff-total').filter({ hasText: text }).waitFor();
+}
+
+function asciiCloud(name, header, row) {
+  return { name, mimeType: 'text/plain', buffer: Buffer.from(`${header}\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n${row}\n`) };
+}
+
+async function checkDiff(page) {
+  const canvas = page.locator('#canvas');
+  const center = async () => {
+    const { x, y, width, height } = await canvas.boundingBox();
+    await page.mouse.click(x + width / 2, y + height * .48);
+  };
+  const before = { ...makeCloud(1), name: 'before.pcd' };
+  const after = asciiCloud('after-reordered.pcd', 'VERSION 0.7\nFIELDS descriptor z intensity x y\n' +
+    'SIZE 8 4 4 4 4\nTYPE F F U F F\nCOUNT 2 1 1 1 1', '0 nan 0 7 0 0');
+  await compare(page, before, after);
+  await diffStatus(page, '1 个变化点 · 3 个变化分量');
+  assert.equal(await page.locator('#source').textContent(), 'before.pcd → after-reordered.pcd');
+  await page.waitForFunction(() => {
+    const c = document.querySelector('canvas');
+    const rgba = c.getContext('2d').getImageData(Math.floor(c.width / 2), Math.floor(c.height * .48), 1, 1).data;
+    return rgba[0] === 255 && rgba[1] === 125 && rgba[2] === 167;
+  });
+  await center();
+  assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), [
+    'intensity', '4294967295', '7', 'descriptor[0]', '-0', '0', 'descriptor[1]', '1.125', 'NaN',
+  ]);
+
+  const invalidX = { ...after, name: 'invalid-x.pcd', buffer: Buffer.from(after.buffer.toString().replace('0 nan 0 7 0 0', '0 nan 0 7 nan 0')) };
+  await compare(page, after, invalidX);
+  await diffStatus(page, '1 个变化点 · 1 个变化分量');
+  await center();
+  await page.locator('#selection').filter({ hasText: '使用变更前坐标' }).waitFor();
+  assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), ['x', '0', 'NaN']);
+
+  const invisibleChange = { ...invalidX, name: 'invisible-change.pcd', buffer: Buffer.from(invalidX.buffer.toString().replace('0 nan 0 7 nan 0', '0 nan 0 13 nan 0')) };
+  await compare(page, invalidX, invisibleChange);
+  await diffStatus(page, '1 个变化点 · 1 个变化分量');
+  await displayed(page, '显示 0 · 跳过 1');
+  assert.equal(await page.locator('#diff-visible').textContent(), '视图高亮 0 点');
+
+  if (process.env.VIEWER_COMPRESSED) {
+    await compare(page, fixture('mixed_binary.pcd'), process.env.VIEWER_COMPRESSED);
+    await diffStatus(page, '0 个变化点 · 0 个变化分量');
+  }
+  await compare(page, before, makeCloud(2));
+  await diffStatus(page, '无法逐点比较 · 点数不同（1 → 2）');
+  const otherSchema = asciiCloud('xyz-only.pcd', 'VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F', '0 0 0');
+  await compare(page, before, otherSchema);
+  await diffStatus(page, '字段名称、类型或分量数不匹配');
+
+  const largeBefore = { ...makeCloud(30001), name: 'base-30001.pcd' };
+  const largeAfter = { ...largeBefore, name: 'edit-30001.pcd', buffer: Buffer.from(largeBefore.buffer) };
+  const offset = largeAfter.buffer.indexOf('DATA binary\n') + 'DATA binary\n'.length;
+  // Zero-based #15000 is omitted by the normal uniform preview of 30,001 points.
+  largeAfter.buffer.writeUInt32LE(17, offset + 15000 * 32 + 12);
+  await compare(page, largeBefore, largeAfter);
+  await diffStatus(page, '1 个变化点 · 1 个变化分量');
+  await displayed(page, '采样 30,000 · 显示 30,000');
+  assert.equal(await page.locator('#diff-visible').textContent(), '视图高亮 1 点');
+  await center();
+  await page.locator('#selection').filter({ hasText: '第 15,001 点' }).waitFor();
+  assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), ['intensity', '4294967295', '17']);
+
+  await compare(page, before, { name: 'broken-after.pcd', mimeType: 'text/plain', buffer: Buffer.from('bad') });
+  await page.locator('#notice').filter({ hasText: '变更后 ·' }).waitFor();
+  assert.equal(await page.locator('#source').textContent(), 'base-30001.pcd → edit-30001.pcd');
+
+  await page.click('#compare');
+  await page.click('#demo-diff');
+  await diffStatus(page, '430 个变化点 · 860 个变化分量');
+  assert.equal(await page.locator('#diff-visible').textContent(), '视图高亮 430 点');
+  if (process.env.VIEWER_DIFF_SCREENSHOT) {
+    // Wait for the new scene and pick inside a highlight, away from its edge.
+    const pick = await canvas.evaluate(async c => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+      const pink = i => data[i] === 255 && data[i + 1] === 125 && data[i + 2] === 167 && data[i + 3] === 255;
+      const line = c.width * 4;
+      for (let i = line + 4; i < data.length - line - 4; i += 4) {
+        if ([i, i - 4, i + 4, i - line, i + line].every(pink)) {
+          return { x: ((i / 4) % c.width + .5) * c.clientWidth / c.width,
+            y: (Math.floor(i / line) + .5) * c.clientHeight / c.height };
+        }
+      }
+    });
+    assert.ok(pick);
+    await canvas.click({ position: pick });
+    await page.locator('#changes tbody tr').first().waitFor();
+    await page.screenshot({ path: process.env.VIEWER_DIFF_SCREENSHOT, fullPage: true });
+  }
+  console.log('Diff: 430 marked road points, named schema reorder, signed zero, NaN, compressed parity, schema/count errors, and a retained sparse change beyond uniform sampling');
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
   try {
@@ -90,8 +193,10 @@ async function run() {
     await file.setInputFiles({ name: 'broken.pcd', mimeType: 'text/plain', buffer: Buffer.from('bad') });
     await page.locator('#notice').filter({ hasText: 'broken.pcd' }).waitFor();
     await displayed(page, '显示 4');
+    await checkDiff(page);
     await page.click('#demo');
     await displayed(page, '显示 4,972');
+    assert.ok(await page.locator('#diff-panel').isHidden());
 
     await page.setViewportSize({ width: 410, height: 820 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

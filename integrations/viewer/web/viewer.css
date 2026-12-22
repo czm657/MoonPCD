@@ -35,6 +35,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, canvas:focus-vi
   align-items: center;
 }
 .brand, .actions, .view-actions { display: flex; gap: 9px; align-items: center; }
+.actions { flex-wrap: wrap; justify-content: flex-end; }
 .mark {
   width: 25px;
   height: 25px;
@@ -83,6 +84,22 @@ input[type="range"] { accent-color: var(--accent); margin: 0; }
 output { color: var(--accent); }
 .panel-title h2 { margin: 0; }
 .panel-title button { padding: 2px 7px; font-size: 12px; }
+#diff-panel p, dialog p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+#diff-panel #diff-total { color: var(--text); }
+#diff-visible.highlight::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #ff7da7; margin-right: 7px; }
+dialog { width: min(460px, calc(100vw - 32px)); background: var(--panel); color: var(--text); border: 1px solid #445158; border-radius: 12px; padding: 22px; }
+dialog::backdrop { background: #070b0cc7; }
+dialog h2 { font-size: 18px; margin: 0; }
+dialog label { margin-top: 16px; }
+dialog input[type="file"] { width: 100%; }
+.dialog-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+#demo-diff { margin-right: auto; }
+#changes-scroll { max-height: 38vh; overflow: auto; margin-top: 10px; }
+#changes { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+#changes th, #changes td { text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); padding: 5px 4px; }
+#changes th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+#changes td { font-family: ui-monospace, monospace; }
+#changes td:last-child { color: #ff9cbf; }
 .inspect { min-height: 120px; }
 .inspect p { margin: 9px 0 0; }
 dl { margin: 0; max-height: 46vh; overflow: auto; }

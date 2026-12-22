@@ -21,7 +21,9 @@ write Humble CDR with a separate JSON file for ROS header metadata.
 Run `python3 integrations/viewer/build.py` and open `_build/moonpcd-viewer.html`
 in your browser. The [viewer](integrations/viewer/README.md) embeds MoonPCD's
 JavaScript decoder and a synthetic road scene. Open a local PCD, color points
-by a field and inspect the original records by clicking on the cloud.
+by a field and inspect the original records by clicking on the cloud. Open a
+before/after pair to highlight changed points and inspect both values using
+MoonPCD's field-name-aware comparison.
 
 ## LAS point clouds
 
@@ -82,6 +84,8 @@ let equal = result.difference_count == 0
 `Comparison.details` contains structured `Difference` entries with zero-based
 indexes and the expected value before the actual value. The default is 20
 details. Set `max_details=0` to get counts without retaining any entries.
+Set `visit_component` to receive the point index, expected field and component
+index for every changed component regardless of the retained detail limit.
 `points_compared` indicates whether the point counts and field declarations
 allowed a point-by-point comparison. Set `by_name=true` to align fields by
 name even when their declarations are reordered.

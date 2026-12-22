@@ -60,11 +60,18 @@ def road_demo():
 def main():
     subprocess.run(['moon', 'build', '.', '--target', 'js', '--release'], cwd=HERE, check=True)
     demo, count = road_demo()
+    demo_after = bytearray(demo)
+    start = demo.index(b'DATA binary\n') + len(b'DATA binary\n')
+    for offset in range(start, len(demo), 22):
+        track, = struct.unpack_from('<H', demo, offset + 20)
+        if track == 2:
+            struct.pack_into('<2f', demo_after, offset + 12, .25, -3.5)
     web = HERE / 'web'
     parts = {
         'STYLES': (web / 'viewer.css').read_text(encoding='utf-8'),
         'DECODER': DECODER.read_text(encoding='utf-8'),
         'DEMO': b64encode(demo).decode('ascii'),
+        'DEMO_AFTER': b64encode(demo_after).decode('ascii'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),
     }
     html = (web / 'index.html').read_text(encoding='utf-8')

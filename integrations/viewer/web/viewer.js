@@ -13,6 +13,7 @@ const getters = {
 const velocity = /^(velocity|vel|doppler|radial_velocity|speed|v_r|vr)(\b|\[)/i;
 const sequential = ['#344b65', '#579baf', '#a9cba6', '#fae6a3'];
 const diverging = ['#49acd8', '#8caaaf', '#f1ae62'];
+const changeColor = '#ff7da7';
 const initialView = { yaw: .48, pitch: .73, zoom: 1 };
 let view = { ...initialView };
 let scene = null;
@@ -22,12 +23,14 @@ let frame = 0;
 let activeWorker = null;
 let request = 0;
 
-function decode(bytes) {
+function decode(inputs) {
   const workerSource = `const exports = {};
     ${byId('decoder').textContent}
     self.onmessage = ({ data }) => {
-      const result = exports.preview(new Uint8Array(data));
-      self.postMessage(result, [result.bytes.buffer]);
+      const inputs = data.map(buffer => new Uint8Array(buffer));
+      const result = inputs.length === 2 ? exports.diff_preview(...inputs) : exports.preview(inputs[0]);
+      const transfers = new Set([result.bytes, result.before, result.flags].filter(view => view?.byteLength).map(view => view.buffer));
+      self.postMessage(result, [...transfers]);
     };`;
   const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
   try {
@@ -39,7 +42,7 @@ function decode(bytes) {
       activeWorker = null;
       try {
         if (data.info.error) throw new Error(data.info.error);
-        loadScene(data.info, data.bytes);
+        loadScene(data);
       } catch (error) {
         report(error.message);
       }
@@ -50,23 +53,24 @@ function decode(bytes) {
       activeWorker = null;
       report('浏览器解码失败，文件可能超过可用内存。');
     };
-    worker.postMessage(bytes.buffer, [bytes.buffer]);
+    const transfers = inputs.map(bytes => bytes.buffer);
+    worker.postMessage(transfers, transfers);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
 let pendingName = '';
-async function openCloud(name, read) {
+async function openCloud(name, ...reads) {
   const id = ++request;
   activeWorker?.terminate();
   activeWorker = null;
   pendingName = name;
   byId('notice').hidden = true;
-  byId('summary').textContent = '正在读取并校验点云…';
+  byId('summary').textContent = reads.length === 2 ? '正在读取并比较两份点云…' : '正在读取并校验点云…';
   try {
-    const bytes = await read();
-    if (id === request) decode(bytes);
+    const inputs = await Promise.all(reads.map(read => read()));
+    if (id === request) decode(inputs);
   } catch (error) {
     if (id === request) report(error.message);
   }
@@ -83,39 +87,48 @@ function readValue(data, stride, i, field, component = 0) {
   return data[getters[field.type]](i * stride + field.offset + component * field.size, true);
 }
 
-function loadScene(info, bytes) {
+function loadScene({ info, bytes, before, flags }) {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const xyz = ['x', 'y', 'z'].map(axis => info.fields.find(field => field.name === axis));
+  const beforeData = info.compared ? new DataView(before.buffer, before.byteOffset, before.byteLength) : null;
+  const beforeXYZ = info.beforeFields && xyz.map(axis => info.beforeFields.find(field => field.name === axis.name));
   const points = [];
   let magnitude = 0;
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < info.count; i++) {
-    const coord = xyz.map(field => readValue(data, info.stride, i, field));
+    let coord = xyz.map(field => readValue(data, info.stride, i, field));
+    const changed = info.changed?.[i];
+    const fallback = changed && !coord.every(Number.isFinite);
+    if (fallback) coord = beforeXYZ.map(field => readValue(beforeData, info.stride, i, field));
     if (!coord.every(Number.isFinite)) continue;
     for (const [axis, value] of coord.entries()) {
       min[axis] = Math.min(min[axis], value);
       max[axis] = Math.max(max[axis], value);
       magnitude = Math.max(magnitude, Math.abs(value));
     }
-    points.push({ i, coord, shade: '', sx: 0, sy: 0, depth: 0 });
+    points.push({ i, coord, changed, fallback, shade: '', sx: 0, sy: 0, depth: 0 });
   }
-  if (!points.length) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
-  magnitude ||= 1;
-  const center = min.map((value, axis) => (value / magnitude + max[axis] / magnitude) / 2);
-  const span = Math.max(...min.map((value, axis) => max[axis] / magnitude - value / magnitude)) || 1;
-  const normalize = (value, axis) => (value / magnitude - center[axis]) / span * 2;
-  for (const point of points) {
-    point.coord = point.coord.map(normalize);
+  if (!points.length && info.compared === undefined) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
+  let box = [];
+  if (points.length) {
+    magnitude ||= 1;
+    const center = min.map((value, axis) => (value / magnitude + max[axis] / magnitude) / 2);
+    const span = Math.max(...min.map((value, axis) => max[axis] / magnitude - value / magnitude)) || 1;
+    const normalize = (value, axis) => (value / magnitude - center[axis]) / span * 2;
+    for (const point of points) {
+      point.coord = point.coord.map(normalize);
+    }
+    box = min.map((value, axis) => [normalize(value, axis), normalize(max[axis], axis)]);
   }
-  const box = min.map((value, axis) => [normalize(value, axis), normalize(max[axis], axis)]);
   const summary = `${number.format(info.points)} 点 · ${info.width} × ${info.height} · ` +
     `${info.count < info.points ? `采样 ${number.format(info.count)} · ` : ''}` +
     `显示 ${number.format(points.length)}${points.length < info.count ? ` · 跳过 ${number.format(info.count - points.length)}` : ''}`;
-  scene = { info, data, points, box, summary, components: [] };
+  scene = { info, data, beforeData, flags, points, box, summary, components: [] };
   byId('source').textContent = pendingName;
   byId('source').title = pendingName;
   byId('summary').textContent = summary;
+  showDiff(info, points);
   const options = [];
   for (const field of info.fields) {
     for (let component = 0; component < field.count; component++) {
@@ -131,6 +144,23 @@ function loadScene(info, bytes) {
   fields.value = String(preferred >= 0 ? preferred : intensity >= 0 ? intensity : 0);
   reset();
   recolor();
+}
+
+function showDiff(info, points) {
+  byId('diff-panel').hidden = info.compared === undefined;
+  if (info.compared === undefined) return;
+  const total = byId('diff-total');
+  const visible = byId('diff-visible');
+  visible.classList.toggle('highlight', info.compared && info.changedPoints > 0);
+  if (!info.compared) {
+    total.textContent = `无法逐点比较 · ${info.diffReason}`;
+    visible.textContent = '当前显示变更后文件。';
+    return;
+  }
+  total.textContent = `${number.format(info.changedPoints)} 个变化点 · ${number.format(info.changedComponents)} 个变化分量`;
+  const highlighted = points.filter(point => point.changed).length;
+  const metadata = info.metadataChanges ? ` · ${info.metadataChanges} 项元数据差异` : '';
+  visible.textContent = `视图高亮 ${number.format(highlighted)} 点${metadata}`;
 }
 
 function ramp(stops) {
@@ -242,16 +272,28 @@ function draw() {
   }
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, width, height);
-  if (!scene) return;
+  if (!scene?.points.length) return;
   const project = projection(width, height);
   drawGrid(project, scene.box);
   for (const point of scene.points) project(point.coord, point);
   scene.points.sort((a, b) => a.depth - b.depth);
   const size = Number(pointSize.value);
+  context.globalAlpha = scene.info.changedPoints > 0 ? .52 : 1;
   for (const point of scene.points) {
+    if (point.changed) continue;
     const diameter = size * (1 + point.depth * .17);
     context.fillStyle = point.shade;
     context.fillRect(point.sx - diameter / 2, point.sy - diameter / 2, diameter, diameter);
+  }
+  context.globalAlpha = 1;
+  if (scene.info.changedPoints > 0) {
+    context.fillStyle = changeColor;
+    for (const point of scene.points) {
+      if (!point.changed) continue;
+      context.beginPath();
+      context.arc(point.sx, point.sy, size * .65 + 1, 0, 2 * Math.PI);
+      context.fill();
+    }
   }
   if (selected.size) {
     context.strokeStyle = '#edf9a8';
@@ -273,10 +315,34 @@ function draw() {
   drawAxes();
 }
 
+function formatValue(value) {
+  return Object.is(value, -0) ? '-0' : String(value);
+}
+
+function showChanges(i, scene) {
+  const { info, data, beforeData, flags } = scene;
+  const changes = byId('changes');
+  if (!info.changed?.[i]) return;
+  const body = changes.tBodies[0];
+  for (const field of info.beforeFields) {
+    const afterField = info.fields.find(candidate => candidate.name === field.name);
+    for (let k = 0; k < field.count; k++) {
+      if (!flags[i * info.stride + field.offset + k * field.size]) continue;
+      const row = body.insertRow();
+      row.insertCell().textContent = field.count === 1 ? field.name : `${field.name}[${k}]`;
+      row.insertCell().textContent = formatValue(readValue(beforeData, info.stride, i, field, k));
+      row.insertCell().textContent = formatValue(readValue(data, info.stride, i, afterField, k));
+    }
+  }
+  byId('changes-scroll').hidden = false;
+}
+
 function showSelection() {
   const status = byId('selection');
   const values = byId('values');
   values.replaceChildren();
+  byId('changes-scroll').hidden = true;
+  byId('changes').tBodies[0].replaceChildren();
   byId('clear').hidden = selected.size === 0;
   if (selected.size !== 1) {
     status.textContent = selected.size ? `框选 ${number.format(selected.size)} 个预览点` : '点击点云查看原始字段。';
@@ -284,8 +350,11 @@ function showSelection() {
   }
   const [i] = selected;
   const { info, data } = scene;
-  const original = Math.floor((2 * i + 1) * info.points / (2 * info.count));
-  status.textContent = `第 ${number.format(original + 1)} 点 · 原文件顺序`;
+  const original = info.indexes?.[i] ?? Math.floor((2 * i + 1) * info.points / (2 * info.count));
+  const note = !info.compared ? '原文件顺序' : info.changed[i] ? '变化点' : '无字段变化';
+  const fallback = info.changed?.[i] && scene.points.find(point => point.i === i)?.fallback;
+  status.textContent = `第 ${number.format(original + 1)} 点 · ${note}${fallback ? ' · 使用变更前坐标' : ''}`;
+  showChanges(i, scene);
   for (const field of info.fields) {
     const row = document.createElement('div');
     const key = document.createElement('dt');
@@ -295,8 +364,7 @@ function showSelection() {
     type.textContent = field.count === 1 ? field.type : `${field.type} × ${field.count}`;
     key.append(type);
     value.textContent = Array.from({ length: field.count }, (_, component) => {
-      const value = readValue(data, info.stride, i, field, component);
-      return Object.is(value, -0) ? '-0' : String(value);
+      return formatValue(readValue(data, info.stride, i, field, component));
     }).join(', ');
     row.append(key, value);
     values.append(row);
@@ -318,14 +386,25 @@ function select(x, y, box) {
       if (p.sx >= left && p.sx <= right && p.sy >= top && p.sy <= bottom) selected.add(p.i);
     }
   } else {
-    let best = Math.max(8, Number(pointSize.value)) ** 2;
+    const hitRadius = Math.max(8, Number(pointSize.value));
+    const highlightRadius = Number(pointSize.value) * .65 + 1;
+    let closest = null;
+    let best = hitRadius ** 2;
+    let closestChange = null;
+    let bestChange = highlightRadius ** 2;
     for (const p of scene.points) {
       const distance = (p.sx - x) ** 2 + (p.sy - y) ** 2;
+      if (p.changed && distance <= bestChange) {
+        closestChange = p;
+        bestChange = distance;
+      }
       if (distance <= best) {
-        selected = new Set([p.i]);
+        closest = p;
         best = distance;
       }
     }
+    const hit = closestChange ?? closest;
+    if (hit) selected.add(hit.i);
   }
   showSelection();
   schedule();
@@ -399,19 +478,40 @@ byId('clear').addEventListener('click', () => { selected.clear(); showSelection(
 fields.addEventListener('change', recolor);
 pointSize.addEventListener('input', () => { byId('size-label').value = pointSize.value; schedule(); });
 byId('open').addEventListener('click', () => byId('file').click());
+async function readFile(file) {
+  if (file.size > 128 * 1024 * 1024) throw new Error(`${file.name} 超过 128 MiB 预览上限。`);
+  return new Uint8Array(await file.arrayBuffer());
+}
+
 byId('file').addEventListener('change', event => {
   const [file] = event.target.files;
-  if (file) openCloud(file.name, async () => {
-    if (file.size > 128 * 1024 * 1024) throw new Error('文件超过 128 MiB 预览上限。');
-    return new Uint8Array(await file.arrayBuffer());
-  });
+  if (file) openCloud(file.name, () => readFile(file));
   event.target.value = '';
 });
 
-function demo() {
-  openCloud('合成道路', () => Uint8Array.from(atob(byId('demo-data').textContent.trim()), c => c.charCodeAt(0)));
+function embedded(id) {
+  return Uint8Array.from(atob(byId(id).textContent.trim()), c => c.charCodeAt(0));
 }
 
+function demo() {
+  openCloud('合成道路', () => embedded('demo-data'));
+}
+
+const pairDialog = byId('pair-dialog');
+byId('compare').addEventListener('click', () => pairDialog.showModal());
+byId('cancel-pair').addEventListener('click', () => pairDialog.close());
+byId('pair-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const [before] = byId('before-file').files;
+  const [after] = byId('after-file').files;
+  pairDialog.close();
+  event.currentTarget.reset();
+  openCloud(`${before.name} → ${after.name}`, () => readFile(before), () => readFile(after));
+});
+byId('demo-diff').addEventListener('click', () => {
+  pairDialog.close();
+  openCloud('合成道路 · 变更前 → 变更后', () => embedded('demo-data'), () => embedded('demo-after-data'));
+});
 byId('demo').addEventListener('click', demo);
 new ResizeObserver(schedule).observe(canvas);
 demo();

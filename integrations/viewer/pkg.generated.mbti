@@ -2,6 +2,8 @@
 package "czm657/moonpcd_viewer"
 
 // Values
+pub fn diff_preview(Bytes, Bytes) -> Preview
+
 pub fn preview(Bytes) -> Preview
 
 // Errors

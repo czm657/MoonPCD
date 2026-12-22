@@ -127,6 +127,7 @@ fn compare_records(
   first_point : Int32,
   plan : ComparisonPlan,
   tally : DifferenceTally,
+  visit_component? : (Int32, Field, Int32) -> Unit,
 ) -> Unit {
   if plan.same_offsets && expected == actual {
     return
@@ -142,6 +143,9 @@ fn compare_records(
         let y = load_value(actual, start + actual_field.offset, scalar)
         if !same_component(x, y) {
           tally.count += 1L
+          if visit_component is Some(visit) {
+            visit(first_point + point, expected_field, component)
+          }
           if tally.details.length() < tally.max_details {
             tally.details.push(
               Component(first_point + point, expected_field, component, x, y),
@@ -159,11 +163,14 @@ fn compare_records(
 /// NaNs match at the same component regardless of payload or sign.
 /// A nonpositive max_details retains no details but still counts all differences.
 /// Set by_name to ignore field order while checking names, types and counts.
+/// visit_component receives every changed point, expected field and component
+/// in comparison order, independently of the detail limit.
 pub fn Cloud::compare(
   self : Cloud,
   actual : Cloud,
   max_details~ : Int32 = 20,
   by_name~ : Bool = false,
+  visit_component? : (Int32, Field, Int32) -> Unit,
 ) -> Comparison {
   let tally = { count: 0L, max_details, details: [], }
   let plan = comparison_plan(self.meta, actual.meta, tally, by_name)
@@ -176,6 +183,7 @@ pub fn Cloud::compare(
       0,
       plan,
       tally,
+      visit_component?,
     )
   }
   // A whole cloud is limited to 64 MiB and every component occupies >= 1 byte.
