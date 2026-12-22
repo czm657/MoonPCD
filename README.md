@@ -253,7 +253,10 @@ at 100,000 and 1,000,000 points.
 `info`, `check`, `check-dir` and `stats` accept large little-endian `DATA binary`
 files. Validation runs in record-aligned blocks of at most 1 MiB. It checks
 the exact payload length and rejects infinity, with the original point
-number in the error. Whole-cloud operations retain their existing limits.
+number in the error. `diff` streams when both inputs are binary, with strict
+and `--by-name` comparison and up to 10,000 retained details for large files.
+Mixed-encoding comparisons, `diff-dir`, `convert`, `crop` and `select`
+retain the whole-cloud limits.
 
 Library callers can parse a prefix of up to 65,537 bytes with
 `parse_stream_header`, then call `binary_stream(header)`. Starting at
@@ -265,6 +268,10 @@ Point counts fit signed 32-bit integers. Payload lengths use signed 64-bit
 integers. The whole-cloud parser and constructors retain their limits.
 For selected field statistics, create `binary_statistics(header.meta, names)`,
 call `add` on each validated block, then use `finish` after verifying EOF.
+For comparisons, `binary_comparison` checks the declarations and accepts
+aligned block pairs when their points are comparable. Its result reports a
+64-bit difference count. Drain and verify both streams even if the declarations
+prevent point-by-point comparison.
 
 ## Compatibility
 

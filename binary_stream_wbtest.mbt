@@ -97,3 +97,34 @@ async test "block statistics agree with whole-cloud field bounds" {
     }
   }
 }
+
+///|
+async test "binary comparison reports global points and agrees with Cloud.compare" {
+  let expected = @fs.read_binary("testdata/mixed_binary.pcd")
+  let actual = @fs.read_binary("testdata/changed.pcd")
+  let a_head = parse_stream_header(expected)
+  let b_head = parse_stream_header(actual)
+  let a = binary_stream(a_head, block_bytes=38)
+  let b = binary_stream(b_head, block_bytes=38)
+  let comparison = binary_comparison(a.meta, b.meta, by_name=true)
+  let incomplete = Ok(comparison.finish()) catch { error => Err(error) }
+  assert_true(incomplete is Err(Invalid(_)))
+  for p in 0..<4 {
+    let start = p * 38
+    let x = a_head.data_offset + start
+    let y = b_head.data_offset + start
+    comparison.add(a.consume(expected[x:x + 38]), b.consume(actual[y:y + 38]))
+  }
+  a.finish(eof=true)
+  b.finish(eof=true)
+  let result = comparison.finish()
+  assert_eq(
+    result.difference_count,
+    decode(expected).compare(decode(actual)).difference_count.to_int64(),
+  )
+  assert_true(result.points_compared)
+  assert_true(
+    result.details[0] is Component(1, field, 0, Unsigned(7U), Unsigned(6U)) &&
+    field.name == "ring",
+  )
+}

@@ -55,9 +55,7 @@ async fn run_stats(path : String, names : ArrayView[String]) -> Unit {
   let statistics = @pcd.binary_statistics(header.meta, names) catch {
     @pcd.Invalid(message) => {
       // The single-file command has always reported bad payloads before bad names.
-      while next_binary(stream, payload) is Some(_) {
-        ()
-      }
+      drain_binary(stream, payload)
       raise @pcd.Invalid(message)
     }
     error => raise error

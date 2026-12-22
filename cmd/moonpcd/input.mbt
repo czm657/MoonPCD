@@ -53,6 +53,16 @@ async fn next_binary(
 }
 
 ///|
+async fn drain_binary(
+  stream : @pcd.BinaryStream,
+  payload : @fs.FileView,
+) -> Unit {
+  while next_binary(stream, payload) is Some(_) {
+    ()
+  }
+}
+
+///|
 async fn validate_input(path : String, follow_symlink~ : Bool = true) -> Unit {
   let file = open_input(path, follow_symlink~)
   defer file.close()
@@ -60,9 +70,7 @@ async fn validate_input(path : String, follow_symlink~ : Bool = true) -> Unit {
   let header = read_pcd_header(file, size)
   if header.encoding == Binary {
     let (stream, payload) = start_binary(file, size, header)
-    while next_binary(stream, payload) is Some(_) {
-      ()
-    }
+    drain_binary(stream, payload)
   } else {
     @pcd.validate(read_whole(file, size))
   }

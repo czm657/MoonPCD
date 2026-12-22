@@ -225,6 +225,36 @@ def check_stream_validation():
         assert "TrailingData" in run("check", path, code=2)
 
 
+def check_stream_comparison():
+    with tempfile.TemporaryDirectory() as tmp:
+        left, right = (Path(tmp) / f"{name}.pcd" for name in ("left", "right"))
+        points = 1024 * 1024 // 13 + 2
+        tail = f"WIDTH {points}\nHEIGHT 1\nPOINTS {points}\nDATA binary\n".encode("ascii")
+        prefix = b"VERSION .7\n"
+        left_header = prefix + b"FIELDS ring descriptor\nSIZE 1 4\nTYPE U F\nCOUNT 1 3\n" + tail
+        right_header = prefix + b"FIELDS descriptor ring\nSIZE 4 1\nTYPE F U\nCOUNT 3 1\n" + tail
+        left.write_bytes(left_header + struct.pack("<BIII", 7, 0x80000000, 0, 0x7fc00001) * points)
+        body = bytearray(struct.pack("<IIIB", 0x80000000, 0, 0x7fc01234, 7) * points)
+        right.write_bytes(right_header + body)
+        args = ("diff", left, right)
+        assert run(*args, "--by-name").strip() == f"equal: {points} points"
+        strict = run(*args, code=4)
+        assert "point values skipped" in strict and "differences: 2" in strict
+        body[12] = 8
+        struct.pack_into("<I", body, (points - 1) * 13 + 4, 0x80000000)
+        right.write_bytes(right_header + body)
+        assert run(*args, "--by-name", code=4).splitlines() == [
+            "point 1 ring: expected 7, actual 8",
+            f"point {points} descriptor[1]: expected 0, actual -0.0",
+            "differences: 2 (shown 2)",
+        ]
+        assert run(*args, "--by-name", "--limit", "0", code=4).strip() == "differences: 2 (shown 0)"
+        struct.pack_into("<f", body, (points - 1) * 13 + 8, float("inf"))
+        right.write_bytes(right_header + body)
+        # A declaration mismatch still validates both payloads through EOF.
+        assert f"{right}: point {points} descriptor[2]: infinity" in run(*args, code=2)
+
+
 def check_conversion():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -528,4 +558,5 @@ if __name__ == "__main__":
     check_directory_validation()
     check_directory_comparison()
     check_stream_validation()
+    check_stream_comparison()
     print("CLI single-file and directory checks passed")

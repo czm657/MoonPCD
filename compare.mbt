@@ -34,27 +34,32 @@ fn same_component(expected : Value, actual : Value) -> Bool {
 }
 
 ///|
-/// Compare decoded clouds independently of their original encoding.
-/// Finite floating values are compared bitwise, including signed zero.
-/// NaNs match at the same component regardless of payload or sign.
-/// A nonpositive max_details retains no details but still counts all differences.
-/// Set by_name to ignore field order while checking names, types and counts.
-pub fn Cloud::compare(
-  self : Cloud,
-  actual : Cloud,
-  max_details~ : Int32 = 20,
-  by_name~ : Bool = false,
-) -> Comparison {
-  let expected_meta = self.meta
-  let actual_meta = actual.meta
-  let details : Array[Difference] = []
-  let mut difference_count = 0
+priv struct DifferenceTally {
+  mut count : Int64
+  max_details : Int32
+  details : Array[Difference]
+}
+
+///|
+priv struct ComparisonPlan {
+  pairs : Array[(Field, Field)]
+  same_offsets : Bool
+  points_compared : Bool
+}
+
+///|
+fn comparison_plan(
+  expected_meta : Metadata,
+  actual_meta : Metadata,
+  tally : DifferenceTally,
+  by_name : Bool,
+) -> ComparisonPlan {
   let expected_shape = (expected_meta.width, expected_meta.height)
   let actual_shape = (actual_meta.width, actual_meta.height)
   if expected_shape != actual_shape {
-    difference_count += 1
-    if details.length() < max_details {
-      details.push(Shape(expected_shape, actual_shape))
+    tally.count += 1L
+    if tally.details.length() < tally.max_details {
+      tally.details.push(Shape(expected_shape, actual_shape))
     }
   }
   let expected_pose = expected_meta.viewpoint()
@@ -62,9 +67,9 @@ pub fn Cloud::compare(
   for i, x in expected_pose {
     let y = actual_pose[i]
     if x.reinterpret_as_uint64() != y.reinterpret_as_uint64() {
-      difference_count += 1
-      if details.length() < max_details {
-        details.push(Viewpoint(i, x, y))
+      tally.count += 1L
+      if tally.details.length() < tally.max_details {
+        tally.details.push(Viewpoint(i, x, y))
       }
     }
   }
@@ -92,17 +97,17 @@ pub fn Cloud::compare(
       same_offsets = same_offsets && a.offset == b.offset
       continue
     }
-    difference_count += 1
-    if details.length() < max_details {
-      details.push(FieldDeclaration(i, x, y))
+    tally.count += 1L
+    if tally.details.length() < tally.max_details {
+      tally.details.push(FieldDeclaration(i, x, y))
     }
   }
   if by_name {
     for i, field in actual_fields {
       if expected_meta.layout.field(field.name) is None {
-        difference_count += 1
-        if details.length() < max_details {
-          details.push(FieldDeclaration(i, None, Some(field)))
+        tally.count += 1L
+        if tally.details.length() < tally.max_details {
+          tally.details.push(FieldDeclaration(i, None, Some(field)))
         }
       }
     }
@@ -110,25 +115,73 @@ pub fn Cloud::compare(
   let points_compared = pairs.length() == expected_fields.length() &&
     pairs.length() == actual_fields.length() &&
     expected_meta.points == actual_meta.points
-  if points_compared && (!same_offsets || self.data != actual.data) {
-    for point in 0..<expected_meta.points {
-      // Compatible declarations have the same stride even after reordering.
-      let base = point * expected_meta.layout.stride
-      for (expected_field, actual_field) in pairs {
-        let scalar = expected_field.scalar
-        for component in 0..<expected_field.count {
-          let start = base + component * scalar.size()
-          let x = load_value(self.data, start + expected_field.offset, scalar)
-          let y = load_value(actual.data, start + actual_field.offset, scalar)
-          if !same_component(x, y) {
-            difference_count += 1
-            if details.length() < max_details {
-              details.push(Component(point, expected_field, component, x, y))
-            }
+  { pairs, same_offsets, points_compared, }
+}
+
+///|
+fn compare_records(
+  expected : BytesView,
+  actual : BytesView,
+  stride : Int32,
+  points : Int32,
+  first_point : Int32,
+  plan : ComparisonPlan,
+  tally : DifferenceTally,
+) -> Unit {
+  if plan.same_offsets && expected == actual {
+    return
+  }
+  for point in 0..<points {
+    // Compatible declarations have the same stride even after reordering.
+    let base = point * stride
+    for (expected_field, actual_field) in plan.pairs {
+      let scalar = expected_field.scalar
+      for component in 0..<expected_field.count {
+        let start = base + component * scalar.size()
+        let x = load_value(expected, start + expected_field.offset, scalar)
+        let y = load_value(actual, start + actual_field.offset, scalar)
+        if !same_component(x, y) {
+          tally.count += 1L
+          if tally.details.length() < tally.max_details {
+            tally.details.push(
+              Component(first_point + point, expected_field, component, x, y),
+            )
           }
         }
       }
     }
   }
-  { difference_count, details: details[:], points_compared, }
+}
+
+///|
+/// Compare decoded clouds independently of their original encoding.
+/// Finite floating values are compared bitwise, including signed zero.
+/// NaNs match at the same component regardless of payload or sign.
+/// A nonpositive max_details retains no details but still counts all differences.
+/// Set by_name to ignore field order while checking names, types and counts.
+pub fn Cloud::compare(
+  self : Cloud,
+  actual : Cloud,
+  max_details~ : Int32 = 20,
+  by_name~ : Bool = false,
+) -> Comparison {
+  let tally = { count: 0L, max_details, details: [], }
+  let plan = comparison_plan(self.meta, actual.meta, tally, by_name)
+  if plan.points_compared {
+    compare_records(
+      self.data,
+      actual.data,
+      self.meta.layout.stride,
+      self.meta.points,
+      0,
+      plan,
+      tally,
+    )
+  }
+  // A whole cloud is limited to 64 MiB and every component occupies >= 1 byte.
+  {
+    difference_count: tally.count.to_int(),
+    details: tally.details[:],
+    points_compared: plan.points_compared,
+  }
 }
