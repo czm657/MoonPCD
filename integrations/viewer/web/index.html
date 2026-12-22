@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; worker-src blob:; connect-src 'none'">
+  <title>MoonPCD · 点云查看器</title>
+  <style><!-- STYLES --></style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><h1>MoonPCD <span>点云查看器</span></h1></div>
+    <div class="actions">
+      <button id="demo" type="button">合成道路</button>
+      <button id="open" class="primary" type="button">打开 PCD <span aria-hidden="true">↗</span></button>
+      <input id="file" type="file" accept=".pcd" hidden>
+    </div>
+  </header>
+  <main>
+    <section class="scene" aria-label="点云视图">
+      <div class="viewbar">
+        <div class="dataset"><strong id="source">合成道路</strong><span id="summary" role="status">正在加载点云</span></div>
+        <div class="view-actions">
+          <button id="box" type="button" aria-pressed="false">框选</button>
+          <button id="reset" type="button">重置视图</button>
+        </div>
+      </div>
+      <div class="stage">
+        <canvas id="canvas" tabindex="0" aria-label="三维点云。拖动或方向键旋转，滚轮或加减键缩放，点击拾取"></canvas>
+        <div id="notice" role="alert" hidden></div>
+        <div class="hint">拖动旋转 <span>·</span> 滚轮缩放 <span>·</span> 点击取点</div>
+      </div>
+    </section>
+    <aside aria-label="显示与点记录">
+      <section class="panel">
+        <h2>显示</h2>
+        <label for="field">着色字段</label>
+        <select id="field" disabled></select>
+        <div id="scale" class="scale" aria-label="当前着色范围"></div>
+        <div class="scale-values"><span id="min">—</span><span id="max">—</span></div>
+        <label class="slider" for="size">点大小 <output id="size-label">2.4</output></label>
+        <input id="size" type="range" min="1" max="6" value="2.4" step="0.2">
+      </section>
+      <section class="panel inspect">
+        <div class="panel-title"><h2>点记录</h2><button id="clear" type="button" hidden>清除</button></div>
+        <p id="selection" aria-live="polite">点击点云查看原始字段。</p>
+        <dl id="values"></dl>
+      </section>
+      <p class="local">文件在浏览器内处理<br>预览至多 30,000 点，输入至多 128 MiB</p>
+    </aside>
+  </main>
+  <script id="decoder" type="text/plain"><!-- DECODER --></script>
+  <script id="demo-data" type="text/plain"><!-- DEMO --></script>
+  <script><!-- APP --></script>
+</body>
+</html>

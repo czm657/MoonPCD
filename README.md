@@ -16,6 +16,13 @@ The [optional ROS 2 bridge](integrations/ros2/README.md) converts PointCloud2
 records to and from MoonPCD. The offline example uses rosbags to read and
 write Humble CDR with a separate JSON file for ROS header metadata.
 
+## Offline 3D viewer
+
+Run `python3 integrations/viewer/build.py` and open `_build/moonpcd-viewer.html`
+in your browser. The [viewer](integrations/viewer/README.md) embeds MoonPCD's
+JavaScript decoder and a synthetic road scene. Open a local PCD, color points
+by a field and inspect the original records by clicking on the cloud.
+
 ## LAS point clouds
 
 The optional [MoonLAS integration](https://github.com/czm657/MoonPCD/tree/main/integrations/moonlas) is a separate

@@ -1,0 +1,15 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "czm657/moonpcd_viewer"
+
+// Values
+pub fn preview(Bytes) -> Preview
+
+// Errors
+
+// Types and methods
+#external
+pub type Preview
+
+// Type aliases
+
+// Traits

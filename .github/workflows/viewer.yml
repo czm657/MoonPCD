@@ -1,0 +1,37 @@
+name: Offline point cloud viewer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned MoonBit
+        run: |
+          moon_home="$RUNNER_TEMP/moonbit"
+          bash tools/install-ci-moonbit.sh "$moon_home"
+          echo "MOON_HOME=$moon_home" >> "$GITHUB_ENV"
+          echo "$moon_home/bin" >> "$GITHUB_PATH"
+      - name: Build the self-contained viewer and a compressed fixture
+        run: |
+          moon -C integrations/viewer fmt --check .
+          python3 integrations/viewer/build.py
+          moon run cmd/moonpcd --target native -- convert testdata/mixed_binary.pcd _build/viewer-check-compressed.pcd --to binary_compressed
+      - name: Verify offline file loading and interaction in Chrome
+        run: |
+          npm --prefix _build/browser install --no-audit --no-fund playwright-core@1.57.0
+          export NODE_PATH="$PWD/_build/browser/node_modules"
+          export CHROME_BIN="$(command -v google-chrome)"
+          export VIEWER_COMPRESSED="$PWD/_build/viewer-check-compressed.pcd"
+          node integrations/viewer/check_browser.cjs

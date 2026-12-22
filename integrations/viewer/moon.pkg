@@ -1,0 +1,10 @@
+import {
+  "czm657/moonpcd" @pcd,
+  "moonbitlang/core/buffer",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "js": { "format": "cjs" } },
+)
