@@ -127,6 +127,9 @@ def benchmark(cli, root, mib):
     file, summary = map(json.loads, batch_changed)
     assert summary["different"] == 1 and file["path"] == "frame.pcd"
     assert file["difference_count"] == 1 and file["details"][0]["point"] == points
+    detail = file["details"][0]
+    assert detail["field"] == "ring" and detail["component"] == 0
+    assert (detail["expected"], detail["actual"]) == (str(last_ring), str(last_ring + 1))
     patch_field(right, right_header, points - 1, "descriptor", struct.pack("<f", float("inf")), component=2)
     invalid = run("check_last_point", "check", right, code=2)
     assert invalid.endswith(f"point {points} descriptor[2]: infinity\n")
