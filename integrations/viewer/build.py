@@ -121,8 +121,15 @@ def equipment_demo():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--pages', action='store_true', help='also build the static Pages candidate')
+    edition = parser.add_mutually_exclusive_group()
+    edition.add_argument('--pages', action='store_true', help='also build the static Pages candidate')
+    edition.add_argument('--spark', action='store_true', help='build the optional, local Spark viewer')
+    parser.add_argument('--sample', type=Path, help='embed a local PCD in the Spark edition')
+    parser.add_argument('--sample-label', default='彩色实扫样例', help='label displayed for the embedded sample')
+    parser.add_argument('--output', type=Path, help='write the offline build to this path')
     args = parser.parse_args()
+    if args.sample and not args.spark:
+        parser.error('--sample requires --spark')
     subprocess.run(['moon', 'build', '.', '--target', 'js', '--release'], cwd=HERE, check=True)
     demo, count = road_demo()
     equipment, dense_count = equipment_demo()
@@ -139,6 +146,18 @@ def main():
         'MOONBIT-CORE-LICENSE': (core / 'LICENSE').read_text(encoding='utf-8'),
         'MOONBIT-CORE-NOTICE': (core / 'NOTICE').read_text(encoding='utf-8'),
     }
+    spark_script = ''
+    sample_data = ''
+    if args.spark:
+        deps = HERE / 'spark/node_modules'
+        for name, package in [('SPARK-LICENSE', '@sparkjsdev/spark'), ('THREE-LICENSE', 'three')]:
+            licenses[name] = (deps / package / 'LICENSE').read_text(encoding='utf-8')
+        bundle = (ROOT / '_build/spark/spark.bundle.js').read_text(encoding='utf-8')
+        spark_script = f'<script>{bundle}</script>'
+        if args.sample:
+            if args.sample.stat().st_size > 128 * 1024 * 1024:
+                parser.error('sample exceeds the viewer input ceiling of 128 MiB')
+            sample_data = b64encode(args.sample.read_bytes()).decode('ascii')
     parts = {
         'LICENSE': '<!-- MoonPCD\n' + (ROOT / 'LICENSE').read_text(encoding='utf-8') + '-->',
         'STYLES': (web / 'viewer.css').read_text(encoding='utf-8'),
@@ -148,14 +167,18 @@ def main():
         'DENSE_DEMO': b64encode(equipment).decode('ascii'),
         'DEPTH': (web / 'depth.js').read_text(encoding='utf-8'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),
+        'SPARK': spark_script,
+        'SAMPLE': sample_data,
+        'SAMPLE_LABEL': escape(args.sample_label),
+        'WASM_POLICY': " 'wasm-unsafe-eval'" if args.spark else '',
         'LICENSES': '\n\n'.join(f'{name}\n{escape(body)}' for name, body in licenses.items()),
     }
     html = (web / 'index.html').read_text(encoding='utf-8')
     for key, content in parts.items():
         html = html.replace(f'<!-- {key} -->', content)
-    dest = ROOT / '_build/moonpcd-viewer.html'
-    dest.parent.mkdir(exist_ok=True)
-    dest.write_text(html.replace('<!-- ENTRY -->', 'road'), encoding='utf-8')
+    dest = args.output or ROOT / ('_build/moonpcd-spark.html' if args.spark else '_build/moonpcd-viewer.html')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(html.replace('<!-- ENTRY -->', 'sample' if sample_data else 'road'), encoding='utf-8')
     print(f'{dest} ({dest.stat().st_size:,} bytes, {count:,} road points, {dense_count:,} equipment points)')
     if args.pages:
         PAGES.mkdir(parents=True, exist_ok=True)

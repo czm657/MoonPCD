@@ -1,10 +1,17 @@
+const normalCache = new WeakMap();
+
+function cachedSurfaceNormals(points) {
+  if (!normalCache.has(points)) normalCache.set(points, surfaceNormals(points));
+  return normalCache.get(points);
+}
+
 // Estimate a local surface direction and spacing where samples support a plane.
 function surfaceNormals(points) {
-  const radius = Math.max(.028, Math.min(.060, 6 / Math.sqrt(points.length)));
+  const radius = Math.max(.012, Math.min(.060, 6 / Math.sqrt(points.length)));
   const unknown = [0, 0, 0, 0];
   const bins = new Map();
   const cell = ([x, y, z]) => [Math.floor(x / radius), Math.floor(y / radius), Math.floor(z / radius)];
-  const key = (x, y, z) => (x * 128 + y) * 128 + z;
+  const key = (x, y, z) => (x * 256 + y) * 256 + z;
   const cells = points.map(p => cell(p.coord));
   for (const [i, c] of cells.entries()) {
     const id = key(...c);
@@ -245,7 +252,7 @@ function createDepthRenderer(onLoss) {
     if (packed.length !== points.length * 12) packed = new Float32Array(points.length * 12);
     const needsNormals = lighting || surfels;
     if (needsNormals && normalPoints !== points) {
-      normals = surfaceNormals(points);
+      normals = cachedSurfaceNormals(points);
       normalPoints = points;
     }
     let i = 0;

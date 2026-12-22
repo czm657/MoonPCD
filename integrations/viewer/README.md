@@ -31,6 +31,63 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory _build/pages-preview
 - **自适应表面点**根据邻域平面和点间距绘制有界的小圆盘，每个像素按圆盘的斜面写入深度。邻居不足、细线状或视角过斜时用独立圆点绘制。可关闭它，查看同一深度模式下的普通圆点。
 - **表面光照**只给通过邻域平面性检查的原点估计方向并着色。所有渲染方式使用相同的已解码点中心，并保留原始值。
 - **原始方点 · Canvas**随时可切换。WebGL2 初始化、帧缓冲创建或上下文出错时自动降级。框选按屏幕投影取点，包括被遮挡的点。
+- **原始 RGB**读取单分量无符号 `r/g/b`，也识别全名 `red/green/blue`。U8 和 U16 分别以 255 和 65535 为满量程。`rgb/rgba` 为 U32 时取低 24 位的 RGB。点记录按源字段展示。
+
+## 可选的 Spark 原色高斯模式
+
+```sh
+npm ci --prefix integrations/viewer/spark
+node integrations/viewer/spark/build.cjs
+python3 integrations/viewer/build.py --spark
+```
+
+双击 `_build/moonpcd-spark.html`，打开含 RGB 的 PCD，在**显示设置**里切换 **原色高斯 · Spark**。Chrome 或 Chromium 需要支持 WebGL2。构建时下载的 Spark 2.4.0、Three.js 0.180.0 和 WASM 在 HTML 内，离线打开后文件和渲染均在浏览器内处理。标准版和 Pages 构建无需安装 Spark。[Spark 的程序化接口](https://sparkjs.dev/docs/procedural-splats/)
+
+每个有效 XYZ 和 RGB 生成一个高斯，Spark 按视深排序并做透明合成。浏览器 Worker 从距离加权的 XYZ 协方差求局部法线，并根据切平面内两个方向的近邻间距分别确定高斯宽度。连续面有双侧支持时保留覆盖面积下限，减少采样行之间的断缝。沿局部边界只收窄跨边方向。点偏离拟合平面、近邻支持不足或局部更接近线状时，用紧凑的等轴高斯。整个流程不包含图像输入、网格重建或模型训练。
+
+勾选 **Spark 深度轮廓** 可开启 EDL。额外的深度通道沿用颜色通道的高斯与相机，以通过透明度阈值的前层深度作轮廓增强。两边都有有效深度的像素才参与比较。它能强调墙体与门洞的相对深度边界，透明混合仍可能软化细边，稀疏区和被遮挡表面也可能残留透底。原始点、EDL 和高斯沿用同一个透视相机。Spark 模式的点选读取深度点 ID 缓冲，返回可见原始点及字段值。框选使用原始坐标投影。
+
+Spark 版的单文件预览上限是 600,000 点与 32 MiB 样本记录。首次构建大点云的邻域和排序会增加等待时间。选择标量着色或比较文件时使用深度点或 Canvas，比较上限仍为 30,000 点与 8 MiB。Spark 无法初始化时回退到可用的点渲染。
+
+### 复现实扫样例
+
+取 Brendan Harmon 的 **Christmas Fern**（*Polystichum acrostichoides*），Faro Focus 地面激光扫描。使用 Cloud Forest 1.0.2 归档里的 `cloud-forest/polystichum-acrostichoides-01/polystichum-acrostichoides-01-m.pcd` 成员。该成员为 299,090 点的密度版本，浏览器使用其中全部有效 XYZ 和 RGB。样本许可为 CC0 1.0。[采集记录](https://xyz.cct.lsu.edu/polystichum-acrostichoides-01/) · [Zenodo 下载及许可](https://zenodo.org/records/8210022)
+
+从归档提取成员后，按如下方式生成内嵌样本的离线版。转换保留 XYZ 的原始 float32 字节和 RGB 三个字节的原值，去掉了填充字段和打包色字的最高字节。
+
+```sh
+python3 integrations/viewer/spark/cloud_forest_rgb.py \
+  _build/spark/fern.pcd _build/spark/fern-rgb.pcd
+python3 integrations/viewer/build.py --spark --sample _build/spark/fern-rgb.pcd \
+  --sample-label '圣诞蕨激光扫描 · LSU Cloud Forest（CC0）'
+```
+
+| 文件 | SHA-256 |
+| --- | --- |
+| 归档中的 `-m.pcd` | `d503063eab5a8b7ff0268b96ae6e28a45959a7ac1e7f1b67f52eb4b808b0ed1f` |
+| `fern-rgb.pcd` | `04f196ce101e754a849d4f26a36b5a110c719b51db1ff49bd6deb051650a300f` |
+
+### 复现 Waldeck 城堡实扫对照
+
+Manuel Caputo 使用 FARO Focus3D X 130 采集 Waldeck 城堡遗址的 38 站扫描。作者发布的 PLY 含 13,983,769 个顶点，已由作者降采样。只下载文件头和前 500,000 条顶点记录，以 `Y ≤ 10.5`、`Z ≤ 4.5` 保留邻近石墙，裁去远处断墙和高处树冠。保留部分含 474,444 条有效记录，所有渲染模式都用同一份记录。转换保留 XYZ 字节、RGB 字节和保留点的相对顺序。作者允许非商业或科研使用，本地预览构建不附带归档数据。[采集、下载与使用条款](https://caputo.de/3dscans/#ruine-waldeck)
+
+```sh
+mkdir -p _build/spark-round2
+curl -fL --range 0-7500264 https://caputo.de/3dscans/waldeck.ply \
+  -o _build/spark-round2/waldeck-window.ply
+python3 integrations/viewer/spark/waldeck_rgb.py \
+  _build/spark-round2/waldeck-window.ply _build/spark-round2/Waldeck.pcd \
+  --y-max 10.5 --z-max 4.5
+python3 integrations/viewer/build.py --spark --sample _build/spark-round2/Waldeck.pcd \
+  --sample-label 'Waldeck 城堡石墙 · Manuel Caputo / Faro Focus3D' \
+  --output _build/spark-round2/Waldeck-Spark.html
+```
+
+| 校验内容 | SHA-256 |
+| --- | --- |
+| 源顶点区段（字节 265 至 7,500,264） | `7affca98b4e5bf5ebaf347b6bf2ce6d48919df27630296cdc18bfa9a5b851a3a` |
+| 裁切后的顶点区段 | `739e4dca53c6899a04c6669638f77990f9c72835218e8d67cb3ea75b28a99bbc` |
+| `Waldeck.pcd` | `721ae417c7be9d47365c63808274956c56e4a947f3af90075b7237a093a056aa` |
 
 ## 比较两份点云
 
@@ -46,7 +103,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory _build/pages-preview
 
 比较模式同样先读取两份文件并统计全部差异。超过显示上限时，变化点和未变点分别按点序取样，优先保留稀少的变化点。面板分别显示全量变化点数和视图中高亮的点数。每个输入仍受上述文件和解码大小限制。
 
-查看器使用原生 WebGL2 和 Canvas，构建 HTML 时无需额外 JavaScript 渲染依赖。点很稀疏时 EDL 的轮廓提升有限，局部法线在密度变化和交界处也可能不稳定。超大文件流式预览尚未提供。
+标准查看器使用原生 WebGL2 和 Canvas。点很稀疏时 EDL 的轮廓提升有限，局部法线在密度变化和交界处也可能不稳定。超大文件流式预览尚未提供。
 
 ## 浏览器回归
 
@@ -56,4 +113,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory _build/pages-preview
 npm --prefix _build/browser install --no-audit --no-fund playwright-core@1.57.0
 NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
   node integrations/viewer/check_browser.cjs
+node integrations/viewer/spark/check_surface.mjs
+NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
+  node integrations/viewer/spark/check_browser.cjs
 ```

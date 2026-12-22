@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; worker-src blob:; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'<!-- WASM_POLICY -->; style-src 'unsafe-inline'; img-src data:; worker-src blob:; connect-src 'none'">
   <link rel="icon" href="data:,">
   <title>MoonPCD · 点云查看器</title>
   <style><!-- STYLES --></style>
@@ -15,6 +15,7 @@
     <div class="actions">
       <button id="demo" type="button">合成道路</button>
       <button id="dense-demo" type="button">设备近景</button>
+      <button id="color-demo" type="button" hidden>彩色实扫</button>
       <button id="compare" type="button">比较 PCD</button>
       <button id="open" class="primary" type="button">打开 PCD <span aria-hidden="true">↗</span></button>
       <input id="file" type="file" accept=".pcd" hidden>
@@ -72,7 +73,13 @@
           <label class="mark-toggle"><input type="checkbox" id="surfels" checked> 自适应表面点</label>
           <label class="mark-toggle"><input type="checkbox" id="surface-light" checked> 表面光照</label>
         </div>
+        <div id="spark-edl-control" hidden>
+          <label class="mark-toggle"><input type="checkbox" id="spark-edl-enabled"> Spark 深度轮廓</label>
+          <label class="slider" for="spark-edl">增强强度 <output id="spark-edl-value">0.8</output></label>
+          <input id="spark-edl" type="range" min="0" max="2.5" value="0.8" step="0.1" disabled>
+        </div>
         <p id="render-status" role="status" hidden></p>
+        <p id="spark-status" role="status" hidden></p>
         <label for="field">着色字段</label>
         <select id="field" disabled></select>
         <div id="scale" class="scale" aria-label="当前着色范围"></div>
@@ -86,7 +93,7 @@
         <div id="changes-scroll" hidden><table id="changes"><thead><tr><th scope="col">字段</th><th scope="col">变更前</th><th scope="col">变更后</th></tr></thead><tbody></tbody></table></div>
         <dl id="values"></dl>
       </section>
-      <p class="local">文件在浏览器内处理<br>预览至多 30,000 点，输入至多 128 MiB</p>
+      <p class="local">文件在浏览器内处理<br><span id="preview-limit">预览至多 30,000 点，输入至多 128 MiB</span></p>
     </aside>
   </main>
   <footer><details><summary>开源许可</summary><pre><!-- LICENSES --></pre></details></footer>
@@ -94,7 +101,9 @@
   <script id="demo-data" type="text/plain"><!-- DEMO --></script>
   <script id="demo-after-data" type="text/plain"><!-- DEMO_AFTER --></script>
   <script id="dense-demo-data" type="text/plain"><!-- DENSE_DEMO --></script>
+  <script id="sample-data" data-label="<!-- SAMPLE_LABEL -->" type="text/plain"><!-- SAMPLE --></script>
   <script><!-- DEPTH --></script>
+  <!-- SPARK -->
   <script><!-- APP --></script>
 </body>
 </html>

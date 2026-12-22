@@ -7,11 +7,15 @@ const fields = byId('field');
 const pointSize = byId('size');
 const renderMode = byId('render-mode');
 const edl = byId('edl');
+const sparkEdl = byId('spark-edl');
+const sparkEdlEnabled = byId('spark-edl-enabled');
 const surfaceLight = byId('surface-light');
 const surfels = byId('surfels');
 const colorSide = byId('color-side');
 const markChanges = byId('mark-changes');
 const opensWithDiff = document.body.dataset.entry === 'road-diff';
+const opensWithSample = document.body.dataset.entry === 'sample';
+const sparkEdition = typeof MoonPCDSpark !== 'undefined';
 byId('display-controls').open = !opensWithDiff;
 const number = new Intl.NumberFormat('zh-CN');
 const getters = {
@@ -31,14 +35,37 @@ let frame = 0;
 let activeWorker = null;
 let request = 0;
 let depthRenderer;
+let sparkRenderer;
+let sparkUnavailable = false;
+const sparkStatus = byId('spark-status');
+const sparkOption = new Option('原色高斯 · Spark', 'spark');
+if (sparkEdition) {
+  sparkOption.disabled = true;
+  renderMode.add(sparkOption);
+  byId('preview-limit').textContent = '单文件预览至多 600,000 点／32 MiB 点记录，比较沿用 30,000 点上限。每份输入至多 128 MiB。';
+}
 
 function updateRendererControls() {
   byId('edl-control').hidden = renderMode.value !== 'depth';
+  byId('spark-edl-control').hidden = renderMode.value !== 'spark';
+  if (!sparkUnavailable) sparkStatus.hidden = renderMode.value !== 'spark';
   schedule();
+}
+
+function sparkFallback(error) {
+  sparkUnavailable = true;
+  sparkOption.disabled = true;
+  sparkRenderer?.dispose();
+  sparkRenderer = null;
+  if (renderMode.value === 'spark') renderMode.value = depthRenderer ? 'depth' : 'raw';
+  sparkStatus.textContent = `Spark 不可用，已切换渲染模式。${error?.message ?? ''}`;
+  sparkStatus.hidden = false;
+  updateRendererControls();
 }
 
 function canvasFallback() {
   depthRenderer = null;
+  sparkOption.disabled = true;
   renderMode.value = 'raw';
   renderMode.querySelector('option[value=depth]').disabled = true;
   const status = byId('render-status');
@@ -52,7 +79,7 @@ function decode(inputs) {
     ${byId('decoder').textContent}
     self.onmessage = ({ data }) => {
       const inputs = data.map(buffer => new Uint8Array(buffer));
-      const result = inputs.length === 2 ? exports.diff_preview(...inputs) : exports.preview(inputs[0]);
+      const result = inputs.length === 2 ? exports.diff_preview(...inputs) : exports.${sparkEdition ? 'preview_dense' : 'preview'}(inputs[0]);
       const transfers = new Set([result.bytes, result.before, result.flags].filter(view => view?.byteLength).map(view => view.buffer));
       self.postMessage(result, [...transfers]);
     };`;
@@ -112,6 +139,20 @@ function readValue(data, stride, i, field, component = 0) {
   return data[getters[field.type]](i * stride + field.offset + component * field.size, true);
 }
 
+function originalColor(fields) {
+  const channels = ['r', 'g', 'b'].map((letter, i) => fields.find(field => field.count === 1 &&
+    ['U8', 'U16'].includes(field.type) && [letter, ['red', 'green', 'blue'][i]].includes(field.name.toLowerCase())));
+  if (channels.every(Boolean)) {
+    return (data, stride, i) => channels.map(field => readValue(data, stride, i, field) / (field.type === 'U8' ? 255 : 65535));
+  }
+  const packed = fields.find(field => field.count === 1 && field.type === 'U32' && /^rgba?$/i.test(field.name));
+  if (packed) return (data, stride, i) => {
+    const color = data.getUint32(i * stride + packed.offset, true);
+    return [16, 8, 0].map(shift => (color >>> shift & 255) / 255);
+  };
+  return null;
+}
+
 function loadScene({ info, bytes, before, flags }) {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const xyz = ['x', 'y', 'z'].map(axis => info.fields.find(field => field.name === axis));
@@ -149,7 +190,10 @@ function loadScene({ info, bytes, before, flags }) {
   const summary = `${number.format(info.points)} 点 · ${info.width} × ${info.height} · ` +
     `${info.count < info.points ? `采样 ${number.format(info.count)} · ` : ''}` +
     `显示 ${number.format(points.length)}${points.length < info.count ? ` · 跳过 ${number.format(info.count - points.length)}` : ''}`;
-  scene = { info, data, beforeData, flags, points, box, summary, components: [] };
+  const rgb = originalColor(info.fields);
+  const beforeRGB = info.compared ? originalColor(info.beforeFields) : null;
+  sparkRenderer?.clear();
+  scene = { info, data, beforeData, flags, points, box, summary, rgb, beforeRGB, components: [] };
   byId('source').textContent = pendingName;
   byId('source').title = pendingName;
   byId('summary').textContent = summary;
@@ -162,11 +206,13 @@ function loadScene({ info, bytes, before, flags }) {
       scene.components.push({ label, field, component });
     }
   }
+  if (rgb) options.unshift(new Option('原始 RGB', 'rgb'));
   fields.replaceChildren(...options);
   fields.disabled = false;
   const preferred = scene.components.findIndex(({ label }) => velocity.test(label));
   const intensity = scene.components.findIndex(({ label }) => label.toLowerCase() === 'intensity');
   fields.value = String(pendingName === '设备近景' && intensity >= 0 ? intensity : preferred >= 0 ? preferred : intensity >= 0 ? intensity : 0);
+  if (rgb) fields.value = 'rgb';
   colorSide.value = 'after';
   reset();
   recolor();
@@ -207,8 +253,23 @@ function ramp(stops) {
 
 function recolor() {
   if (!scene) return;
+  const { points, data, info, beforeData, rgb, beforeRGB } = scene;
+  const showRgb = fields.value === 'rgb';
+  sparkOption.disabled = !showRgb || info.compared !== undefined || !depthRenderer || sparkUnavailable;
+  if (sparkOption.disabled && renderMode.value === 'spark') renderMode.value = depthRenderer ? 'depth' : 'raw';
+  updateRendererControls();
+  if (showRgb) {
+    const useBefore = colorSide.value === 'before' && beforeRGB;
+    for (const point of points) {
+      point.rgb = useBefore ? beforeRGB(beforeData, info.stride, point.i) : rgb(data, info.stride, point.i);
+      point.shade = `rgb(${point.rgb.map(value => value * 255).join(',')})`;
+    }
+    byId('scale').style.background = 'linear-gradient(90deg, #f56862, #7acb62, #68a2ff)';
+    byId('min').textContent = 'RGB';
+    byId('max').textContent = '';
+    return;
+  }
   const { field, label, component } = scene.components[Number(fields.value)];
-  const { points, data, info, beforeData } = scene;
   const beforeField = info.beforeFields?.find(candidate => candidate.name === field.name);
   let min = Infinity;
   let max = -Infinity;
@@ -333,12 +394,28 @@ function draw() {
   }
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, width, height);
-  if (!scene?.points.length) return;
+  if (!scene?.points.length || !width || !height) return;
   const project = projection(width, height);
   drawGrid(project, scene.box);
-  for (const point of scene.points) project(point.coord, point);
   const size = Number(pointSize.value);
-  if (renderMode.value === 'depth' && depthRenderer) {
+  let sparkLayer;
+  if (renderMode.value === 'spark') {
+    try {
+      sparkRenderer ??= MoonPCDSpark.create(schedule, sparkFallback);
+      const strength = sparkEdlEnabled.checked ? Number(sparkEdl.value) : 0;
+      sparkLayer = sparkRenderer.draw(scene.points, width, height, dpr, size, view, strength);
+      const { packed, planar, drawn } = sparkRenderer.stats();
+      const status = sparkLayer ? `${number.format(drawn)} 个高斯 · ${number.format(planar)} 个沿表面取向 · ${number.format(packed - planar)} 个紧凑回波` : '正在估计局部表面并排序高斯…';
+      if (sparkStatus.textContent !== status) sparkStatus.textContent = status;
+      if (sparkLayer) context.drawImage(sparkLayer, 0, 0, width, height);
+    } catch (error) {
+      sparkFallback(error);
+    }
+  }
+  if (renderMode.value !== 'spark' || !sparkLayer || selected.size || gesture?.box) {
+    for (const point of scene.points) project(point.coord, point);
+  }
+  if ((renderMode.value === 'depth' || (renderMode.value === 'spark' && !sparkLayer)) && depthRenderer) {
     try {
       const layer = depthRenderer.draw(scene.points, width, height, dpr, size, Number(edl.value),
         markChanges.checked && scene.info.changedPoints > 0, view, surfaceLight.checked, surfels.checked);
@@ -434,7 +511,15 @@ function syncFrame() {
 
 function pickPoint(x, y) {
   if (!scene.points.length) return null;
-  if (renderMode.value === 'depth' && depthRenderer) {
+  if (renderMode.value === 'spark' && depthRenderer) {
+    const { clientWidth: width, clientHeight: height } = canvas;
+    // Spark renders with its own camera. Refresh the CPU projections before
+    // drawing the point-ID buffer for the current pose.
+    const project = projection(width, height);
+    for (const point of scene.points) project(point.coord, point);
+    depthRenderer.draw(scene.points, width, height, Math.min(devicePixelRatio || 1, 2), Number(pointSize.value), 0, false, view, false, false);
+  }
+  if (renderMode.value !== 'raw' && depthRenderer) {
     return depthRenderer.pick(x, y, canvas.clientWidth, canvas.clientHeight, 8);
   }
   const size = Number(pointSize.value);
@@ -479,7 +564,9 @@ function select(x, y, box) {
   if (box) {
     const [left, right] = [Math.min(x, box.startX), Math.max(x, box.startX)];
     const [top, bottom] = [Math.min(y, box.startY), Math.max(y, box.startY)];
+    const project = projection(canvas.clientWidth, canvas.clientHeight);
     for (const p of scene.points) {
+      if (renderMode.value === 'spark') project(p.coord, p);
       if (p.sx >= left && p.sx <= right && p.sy >= top && p.sy <= bottom) selected.add(p.i);
     }
   } else {
@@ -566,6 +653,14 @@ edl.addEventListener('input', () => {
   byId('edl-value').value = Number(edl.value).toFixed(1);
   schedule();
 });
+sparkEdlEnabled.addEventListener('change', () => {
+  sparkEdl.disabled = !sparkEdlEnabled.checked;
+  schedule();
+});
+sparkEdl.addEventListener('input', () => {
+  byId('spark-edl-value').value = Number(sparkEdl.value).toFixed(1);
+  schedule();
+});
 surfaceLight.addEventListener('change', schedule);
 surfels.addEventListener('change', schedule);
 pointSize.addEventListener('input', () => { byId('size-label').value = pointSize.value; schedule(); });
@@ -611,6 +706,13 @@ byId('demo-diff').addEventListener('click', () => {
 byId('inspect-change').addEventListener('click', inspectChange);
 byId('demo').addEventListener('click', demo);
 byId('dense-demo').addEventListener('click', () => openCloud('设备近景', () => embedded('dense-demo-data')));
+function sample() {
+  openCloud(byId('sample-data').dataset.label, () => embedded('sample-data'));
+}
+if (opensWithSample) {
+  byId('color-demo').hidden = false;
+  byId('color-demo').addEventListener('click', sample);
+}
 try {
   depthRenderer = createDepthRenderer(canvasFallback);
 } catch {
@@ -619,4 +721,5 @@ try {
 if (!depthRenderer) canvasFallback();
 new ResizeObserver(schedule).observe(canvas);
 if (opensWithDiff) demoDiff();
+else if (opensWithSample) sample();
 else demo();

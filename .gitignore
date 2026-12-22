@@ -1,6 +1,7 @@
 /_build/
 /integrations/ros2/_build/
 /integrations/viewer/_build/
+/integrations/viewer/spark/node_modules/
 /target/
 /.mooncakes/
 *.tmp

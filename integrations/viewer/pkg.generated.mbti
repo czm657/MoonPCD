@@ -6,6 +6,8 @@ pub fn diff_preview(Bytes, Bytes) -> Preview
 
 pub fn preview(Bytes) -> Preview
 
+pub fn preview_dense(Bytes) -> Preview
+
 // Errors
 
 // Types and methods

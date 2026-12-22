@@ -82,11 +82,15 @@ fn preview_info(meta : @pcd.Metadata, count : Int32) -> Map[String, Json] {
 }
 
 ///|
-fn prepare(data : Bytes) -> (Json, Bytes) raise @pcd.PcdError {
+fn prepare(data : Bytes, dense : Bool) -> (Json, Bytes) raise @pcd.PcdError {
   let cloud = @pcd.decode(data)
   let meta = cloud.meta
   check_xyz(meta)
-  let count = sample_count(meta)
+  let count = if dense {
+    (33554432 / meta.layout.stride).min(600000).min(meta.points)
+  } else {
+    sample_count(meta)
+  }
   let indexes = Array::makei(count, i => midpoint(i, meta.points, count))
   (Json::object(preview_info(meta, count)), sample_records(cloud, indexes))
 }
@@ -94,7 +98,19 @@ fn prepare(data : Bytes) -> (Json, Bytes) raise @pcd.PcdError {
 ///|
 #export_name("preview")
 pub fn preview(data : Bytes) -> Preview {
-  try prepare(data) catch {
+  render_preview(data, false)
+}
+
+///|
+/// Opt-in preview for the local, high-density rendering edition.
+#export_name("preview_dense")
+pub fn preview_dense(data : Bytes) -> Preview {
+  render_preview(data, true)
+}
+
+///|
+fn render_preview(data : Bytes, dense : Bool) -> Preview {
+  try prepare(data, dense) catch {
     @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) => {
       let message : Json = { "error": ToJson::to_json(reason) }
       output(message.stringify(), b"")
