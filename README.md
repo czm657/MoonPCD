@@ -7,9 +7,9 @@ conversion, or extract fields such as ring numbers, timestamps and descriptors.
 用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
 核心库只依赖 MoonBit 标准库，运行时无需 PCL、GPU 或传感器。
 
-**Mooncakes version `0.1.0`.** Run `moon view czm657/moonpcd@0.1.0` to check
-registry availability. The CLI is verified on Linux x86-64 Native, including
-WSL2. The core API is also verified in a JavaScript consumer and the browser viewer.
+**Version `0.1.0` is on Mooncakes.** The CLI is verified on Linux x86-64
+Native, including WSL2. The core API is also verified in a JavaScript
+consumer and the browser viewer. [Mooncakes package](https://mooncakes.io/docs/czm657/moonpcd)
 
 [中文快速上手](docs/quickstart.zh-CN.md) · [Library API and install guide](README.mbt.md) · [CLI](#build-test-and-run-the-cli)
 
@@ -42,7 +42,7 @@ by a field and inspect the original records by clicking on the cloud. Open a
 before/after pair to highlight changed points and inspect both values using
 MoonPCD's field-name-aware comparison. WebGL2 provides depth-tested points,
 adjustable depth-edge shading and visible-point picking, with a Canvas fallback.
-The Pages build is available for local review. It opens directly on the synthetic
+The [online demo](https://czm657.github.io/MoonPCD/) opens directly on the synthetic
 road diff, with before/after values visible. [Viewer build and preview](https://github.com/czm657/MoonPCD/tree/main/integrations/viewer)
 
 ## LAS point clouds
