@@ -1,0 +1,33 @@
+name: ROS 2 PointCloud2 interoperability
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned MoonBit
+        run: |
+          moon_home="$RUNNER_TEMP/moonbit"
+          bash tools/install-ci-moonbit.sh "$moon_home"
+          echo "MOON_HOME=$moon_home" >> "$GITHUB_ENV"
+          echo "$moon_home/bin" >> "$GITHUB_PATH"
+      - name: Build the bridge and cross-check with rosbags
+        run: |
+          moon -C integrations/ros2 fmt --check . cmd/pc2pcd
+          moon -C integrations/ros2 build --target native
+          python3 -m venv "$RUNNER_TEMP/ros-check"
+          python="$RUNNER_TEMP/ros-check/bin/python"
+          "$python" -m pip install --only-binary=:all: rosbags==0.11.1
+          "$python" integrations/ros2/check_rosbags.py

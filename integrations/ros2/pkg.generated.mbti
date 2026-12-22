@@ -1,0 +1,38 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "czm657/moonpcd_ros2"
+
+import {
+  "czm657/moonpcd",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn from_pointcloud2(PointLayout, BytesView) -> @moonpcd.Cloud raise @moonpcd.PcdError
+
+pub fn to_pointcloud2(@moonpcd.Cloud, is_dense? : Bool) -> (PointLayout, BytesView)
+
+// Errors
+
+// Types and methods
+#derive(@json.FromJson, @json.ToJson)
+pub(all) struct PointField {
+  name : String
+  offset : Int32
+  datatype : Int32
+  count : Int32
+}
+
+#derive(@json.FromJson, @json.ToJson)
+pub(all) struct PointLayout {
+  height : Int32
+  width : Int32
+  fields : Array[PointField]
+  is_bigendian : Bool
+  point_step : Int32
+  row_step : Int32
+  is_dense : Bool
+}
+
+// Type aliases
+
+// Traits

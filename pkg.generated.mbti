@@ -16,6 +16,8 @@ pub fn decode(Bytes) -> Cloud raise PcdError
 
 pub fn encode(Cloud, Encoding) -> Bytes raise PcdError
 
+pub fn from_records(Metadata, BytesView) -> Cloud raise PcdError
+
 pub fn from_row_fn(Metadata, (Int32) -> Array[Value] raise PcdError) -> Cloud raise PcdError
 
 pub fn from_rows(Metadata, Array[Array[Value]]) -> Cloud raise PcdError

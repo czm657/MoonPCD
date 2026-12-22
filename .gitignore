@@ -1,4 +1,5 @@
 /_build/
+/integrations/ros2/_build/
 /target/
 /.mooncakes/
 *.tmp

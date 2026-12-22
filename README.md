@@ -10,6 +10,12 @@ The current development target is Linux x86-64 Native, including WSL2.
 
 [中文快速上手与雷达点云工作流](docs/quickstart.zh-CN.md)
 
+## ROS 2 PointCloud2
+
+The [optional ROS 2 bridge](integrations/ros2/README.md) converts PointCloud2
+records to and from MoonPCD. The offline example uses rosbags to read and
+write Humble CDR with a separate JSON file for ROS header metadata.
+
 ## LAS point clouds
 
 The optional [MoonLAS integration](https://github.com/czm657/MoonPCD/tree/main/integrations/moonlas) is a separate

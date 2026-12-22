@@ -161,6 +161,16 @@ fn decode_binary(meta : Metadata, bytes : BytesView) -> Cloud raise PcdError {
 }
 
 ///|
+/// Validate and borrow tightly packed little-endian records without a PCD header.
+pub fn from_records(
+  meta : Metadata,
+  records : BytesView,
+) -> Cloud raise PcdError {
+  check_cloud_size(meta)
+  decode_binary(meta, records)
+}
+
+///|
 /// Read and validate a complete PCD file.
 pub fn decode(data : Bytes) -> Cloud raise PcdError {
   guard data.length() <= 134217728 else { raise Limit("input exceeds 128 MiB") }
