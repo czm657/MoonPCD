@@ -4,11 +4,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; worker-src blob:; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; worker-src blob:; connect-src 'none'">
+  <link rel="icon" href="data:,">
   <title>MoonPCD · 点云查看器</title>
   <style><!-- STYLES --></style>
 </head>
-<body>
+<body data-entry="<!-- ENTRY -->">
   <header class="topbar">
     <div class="brand"><span class="mark" aria-hidden="true"></span><h1>MoonPCD <span>点云查看器</span></h1></div>
     <div class="actions">
@@ -54,14 +55,15 @@
         <h2>差异</h2>
         <p id="diff-total" role="status"></p>
         <p id="diff-visible"></p>
+        <button id="inspect-change" type="button" hidden>查看可见变化点</button>
         <div id="diff-controls" hidden>
           <label for="color-side">着色数据 · 共用色标</label>
           <select id="color-side"><option value="after">变更后</option><option value="before">变更前</option></select>
           <label class="mark-toggle"><input type="checkbox" id="mark-changes" checked> 勾勒变化点</label>
         </div>
       </section>
-      <section class="panel">
-        <h2>显示</h2>
+      <details id="display-controls" class="panel display" open>
+        <summary>显示设置</summary>
         <label for="render-mode">渲染</label>
         <select id="render-mode"><option value="depth">深度点 · WebGL2</option><option value="raw">原始方点 · Canvas</option></select>
         <div id="edl-control">
@@ -77,7 +79,7 @@
         <div class="scale-values"><span id="min">—</span><span id="max">—</span></div>
         <label class="slider" for="size">点大小 <output id="size-label">2.4</output></label>
         <input id="size" type="range" min="1" max="6" value="2.4" step="0.2">
-      </section>
+      </details>
       <section class="panel inspect">
         <div class="panel-title"><h2>点记录</h2><button id="clear" type="button" hidden>清除</button></div>
         <p id="selection" aria-live="polite">点击点云查看原始字段。</p>
@@ -87,6 +89,7 @@
       <p class="local">文件在浏览器内处理<br>预览至多 30,000 点，输入至多 128 MiB</p>
     </aside>
   </main>
+  <footer><details><summary>开源许可</summary><pre><!-- LICENSES --></pre></details></footer>
   <script id="decoder" type="text/plain"><!-- DECODER --></script>
   <script id="demo-data" type="text/plain"><!-- DEMO --></script>
   <script id="demo-after-data" type="text/plain"><!-- DEMO_AFTER --></script>

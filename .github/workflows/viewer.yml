@@ -26,7 +26,7 @@ jobs:
       - name: Build the self-contained viewer and a compressed fixture
         run: |
           moon -C integrations/viewer fmt --check .
-          python3 integrations/viewer/build.py
+          python3 integrations/viewer/build.py --pages
           moon run cmd/moonpcd --target native -- convert testdata/mixed_binary.pcd _build/viewer-check-compressed.pcd --to binary_compressed
       - name: Verify offline file loading and interaction in Chrome
         run: |
@@ -35,3 +35,4 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome)"
           export VIEWER_COMPRESSED="$PWD/_build/viewer-check-compressed.pcd"
           node integrations/viewer/check_browser.cjs
+          node integrations/viewer/check_pages.cjs

@@ -86,6 +86,11 @@ output { color: var(--accent); }
 .panel-title button { padding: 2px 7px; font-size: 12px; }
 #diff-panel p, dialog p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
 #diff-panel #diff-total { color: var(--text); }
+#inspect-change { margin-top: 10px; font-size: 12px; padding: 4px 8px; }
+body[data-entry="road-diff"] .display { order: 2; }
+body[data-entry="road-diff"] .local { order: 3; }
+.display summary { cursor: pointer; font-size: 15px; font-weight: 700; }
+.display[open] summary { margin-bottom: 14px; }
 #diff-controls { margin-top: 12px; }
 #render-status { font-size: 12px; color: var(--muted); margin: 7px 0 12px; }
 #render-status + label { margin-top: 14px; }
@@ -115,6 +120,9 @@ dt { color: var(--muted); }
 dt small { display: block; }
 dd { text-align: right; }
 .local { margin: 0 3px; }
+footer { max-width: 1680px; padding: 0 clamp(12px, 2.5vw, 34px) 20px; margin: auto; color: var(--muted); font-size: 12px; }
+footer summary { width: fit-content; cursor: pointer; }
+footer pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 780px) {
   main { grid-template-columns: 1fr; }
   canvas { height: clamp(340px, 55vh, 650px); }
@@ -125,4 +133,5 @@ dd { text-align: right; }
   .topbar, .viewbar { padding-inline: 10px; }
   .viewbar button { padding-inline: 6px; }
   aside { grid-template-columns: 1fr; }
+  body[data-entry="road-diff"] canvas { height: clamp(230px, 31vh, 330px); }
 }

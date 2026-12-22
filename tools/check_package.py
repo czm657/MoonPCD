@@ -1,6 +1,6 @@
 """Build and run a separate MoonBit consumer against the local package ZIP."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 from tempfile import TemporaryDirectory
@@ -8,22 +8,53 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_DOC = "README.mbt.md"
+
+
+def extract_candidate(archive, destination):
+    required = {
+        "moon.mod", "moon.pkg", "LICENSE", "README.md", PACKAGE_DOC,
+        "pkg.generated.mbti", "docs/quickstart.zh-CN.md", "testdata/mixed_binary.pcd",
+        "cmd/moonpcd/moon.pkg", "examples/centroid/moon.pkg",
+    }
+    allowed_dir = {"cmd", "docs", "examples", "testdata", "tools"}
+    with ZipFile(archive) as z:
+        bad_entry = z.testzip()
+        if bad_entry:
+            raise ValueError(f"Archive CRC mismatch: {bad_entry}")
+        names = z.namelist()
+        if len(set(names)) != len(names) or required - set(names):
+            raise ValueError(f"Package entry mismatch. Missing {sorted(required - set(names))}")
+        if z.read("LICENSE") != (ROOT / "LICENSE").read_bytes():
+            raise ValueError("Packaged LICENSE differs from the repository license")
+        if z.read("moon.mod") != (ROOT / "moon.mod").read_bytes():
+            raise ValueError("Packaged manifest differs from the repository manifest")
+        for name in names:
+            path = PurePosixPath(name)
+            blocked = {".deps", "_build", ".mooncakes", "__pycache__", "node_modules", "target", "integrations"}
+            if path.is_absolute() or ".." in path.parts or blocked.intersection(path.parts):
+                raise ValueError(f"Unexpected package entry: {name}")
+            if path.suffix in {".pyc", ".tmp", ".zip", ".html", ".png", ".exe"}:
+                raise ValueError(f"Unexpected build or review file: {name}")
+            if len(path.parts) > 1:
+                if path.parts[0] not in allowed_dir:
+                    raise ValueError(f"Unexpected package directory: {name}")
+            elif name not in required and path.suffix not in {".mbt", ".mbti"}:
+                raise ValueError(f"Unexpected package root entry: {name}")
+        z.extractall(destination)
+        print(f"Audited {len(names)} files in {archive.name}")
+        return z.read(PACKAGE_DOC).decode("utf-8")
 
 
 def main():
     manifest = (ROOT / "moon.mod").read_text(encoding="utf-8")
     version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)[1]
-    subprocess.run(["moon", "package"], cwd=ROOT, check=True)
+    subprocess.run(["moon", "package", "--list"], cwd=ROOT, check=True)
     archive = ROOT / "_build/publish" / f"czm657-moonpcd-{version}.zip"
     with TemporaryDirectory(prefix="moonpcd-consumer-") as tmp:
         root = Path(tmp)
-        with ZipFile(archive) as z:
-            if z.read("LICENSE") != (ROOT / "LICENSE").read_bytes():
-                raise ValueError("Packaged LICENSE differs from the repository license")
-            for name in z.namelist():
-                if {"integrations", ".deps", "_build", ".mooncakes"}.intersection(Path(name).parts):
-                    raise ValueError(f"Unexpected package entry: {name}")
-            z.extractall(root / "core")
+        core = root / "core"
+        guide = extract_candidate(archive, core)
         (root / "moon.work").write_text('members = ["core", "app"]\n')
         app = root / "app"
         app.mkdir()
@@ -31,20 +62,21 @@ def main():
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "czm657/moonpcd@{version}" }}\n'
         )
-        (app / "moon.pkg").write_text('import { "czm657/moonpcd" @pcd } for "test"\n')
-        (app / "consumer_test.mbt").write_text("""
-///|
-test "use only the packaged API" {
-  let layout = @pcd.layout([("x", F64, 1), ("ring", U16, 1)])
-  let meta = @pcd.metadata(layout, 2, 1)
-  let src = @pcd.from_row_fn(meta, i => [Real(i.to_double()), Unsigned(7U)])
-  let dst = @pcd.decode(@pcd.encode(src, BinaryCompressed))
-  assert_eq(dst.get(1, "ring"), Unsigned(7U))
-  assert_eq(dst.records(), src.records())
-}
-""")
-        subprocess.run(["moon", "test", ".", "--target", "native"], cwd=app, check=True)
-    print(f"Verified {archive.name} from a clean consumer workspace")
+        (app / "moon.pkg").write_text('import { "czm657/moonpcd" @moonpcd } for "test"\n')
+        examples = re.findall(r"^```mbt check\n(.*?)^```$", guide, re.M | re.S)
+        if not examples:
+            raise ValueError(f"{PACKAGE_DOC} has no checked API example")
+        (app / "consumer_test.mbt").write_text("\n".join(examples), encoding="utf-8")
+        for target in ("native", "js"):
+            subprocess.run(["moon", "test", ".", "--target", target], cwd=app, check=True)
+        subprocess.run(["moon", "run", "examples/centroid", "--target", "native"], cwd=core, check=True)
+        result = subprocess.run([
+            "moon", "run", "cmd/moonpcd", "--target", "native", "--", "diff",
+            "testdata/mixed_binary.pcd", "testdata/changed.pcd", "--limit", "1",
+        ], cwd=core, text=True, stdout=subprocess.PIPE)
+        if result.returncode != 4 or "point 2 ring: expected 7, actual 6" not in result.stdout:
+            raise ValueError(f"Packaged diff example failed: {result.returncode}\n{result.stdout}")
+    print(f"Verified {archive.name} with a clean Native/JS consumer and the packaged CLI and centroid examples")
 
 
 if __name__ == "__main__":

@@ -1,30 +1,49 @@
 # MoonPCD
 
-Read, validate, convert and compare PCD 0.7 point clouds in MoonBit. Crop by
-XYZ or export selected fields such as ring numbers, timestamps and
-multi-component descriptors.
-The current development target is Linux x86-64 Native, including WSL2.
+Read, validate, convert and compare PCD 0.7 in MoonBit. ASCII, binary and LZF
+`binary_compressed` share a typed data model. Check what changed after a
+conversion, or extract fields such as ring numbers, timestamps and descriptors.
 
 用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
 核心库只依赖 MoonBit 标准库，运行时无需 PCL、GPU 或传感器。
 
-[中文快速上手与雷达点云工作流](docs/quickstart.zh-CN.md)
+**Mooncakes version `0.1.0`.** Run `moon view czm657/moonpcd@0.1.0` to check
+registry availability. The CLI is verified on Linux x86-64 Native, including
+WSL2. The core API is also verified in a JavaScript consumer and the browser viewer.
+
+[中文快速上手](docs/quickstart.zh-CN.md) · [Library API and install guide](README.mbt.md) · [CLI](#build-test-and-run-the-cli)
+
+## Start with a synthetic file
+
+With MoonBit installed, run these commands from the repository or an extracted
+candidate ZIP. `diff` reports `point 2 ring: expected 7, actual 6` and returns 4.
+
+```sh
+moon run cmd/moonpcd --target native -- info testdata/mixed_binary.pcd
+moon run cmd/moonpcd --target native -- diff testdata/mixed_binary.pcd testdata/changed.pcd
+```
+
+The library and viewer use the same comparison rules. The checked API
+example round-trips all three encodings and locates a changed component
+after the fields were reordered. [API example](README.mbt.md#create-records-round-trip-all-encodings-and-find-a-change)
 
 ## ROS 2 PointCloud2
 
-The [optional ROS 2 bridge](integrations/ros2/README.md) converts PointCloud2
+The [optional ROS 2 bridge](https://github.com/czm657/MoonPCD/tree/main/integrations/ros2) converts PointCloud2
 records to and from MoonPCD. The offline example uses rosbags to read and
 write Humble CDR with a separate JSON file for ROS header metadata.
 
 ## Offline 3D viewer
 
-Run `python3 integrations/viewer/build.py` and open `_build/moonpcd-viewer.html`
-in your browser. The [viewer](integrations/viewer/README.md) embeds MoonPCD's
-JavaScript decoder and a synthetic road scene. Open a local PCD, color points
+From the Git repository, run `python3 integrations/viewer/build.py` and open
+`_build/moonpcd-viewer.html` in your browser. The viewer embeds MoonPCD's
+JavaScript decoder, a synthetic road scene and an equipment scene. Open a local PCD, color points
 by a field and inspect the original records by clicking on the cloud. Open a
 before/after pair to highlight changed points and inspect both values using
 MoonPCD's field-name-aware comparison. WebGL2 provides depth-tested points,
 adjustable depth-edge shading and visible-point picking, with a Canvas fallback.
+The Pages build is available for local review. It opens directly on the synthetic
+road diff, with before/after values visible. [Viewer build and preview](https://github.com/czm657/MoonPCD/tree/main/integrations/viewer)
 
 ## LAS point clouds
 
@@ -38,9 +57,10 @@ and extra bytes. The core module has no MoonLAS dependency.
 
 ## Try the library
 
-Run `python3 tools/check_package.py` to build a local package, extract it into
-a temporary workspace and test a separate MoonBit consumer against that archive.
-This check does not publish anything or require registry access.
+Run `python3 tools/check_package.py` with MoonBit, Python and Node.js installed
+to audit the local ZIP and run the API example in a clean Native and JS consumer.
+The script also runs the CLI and centroid examples against the extracted archive.
+This works offline with the tools installed.
 
 The [centroid example](examples/centroid/main.mbt) is a separate package that
 imports the [public interface](pkg.generated.mbti). It reads a mixed cloud,
@@ -73,7 +93,7 @@ point numbers. Use `parse_header` for metadata alone and `validate` to check
 both header and payload.
 
 Compare two decoded clouds with `Cloud::compare`. This works with clouds
-created by `from_rows` and with either file encoding.
+created by `from_rows` and with all three file encodings.
 
 ```moonbit
 let expected = @pcd.decode(source_bytes)
@@ -343,4 +363,4 @@ Third-party dependencies retain their own licenses.
 
 MoonPCD 的核心库、命令行工具、示例和集成代码均采用 [MIT 许可证](LICENSE)。
 第三方依赖沿用各自的许可证。分发含 MoonLAS 的程序时，请同时保留
-[MoonLAS 的版权和许可声明](integrations/moonlas/README.md)。
+[MoonLAS 的版权和许可声明](https://github.com/czm657/MoonPCD/tree/main/integrations/moonlas)。

@@ -1,6 +1,9 @@
 """Build a self-contained, offline viewer under the repository's _build folder."""
 
+import argparse
 from base64 import b64encode
+from html import escape
+import os
 from pathlib import Path
 import math
 import random
@@ -11,6 +14,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 DECODER = HERE / '_build/js/release/build/czm657/moonpcd_viewer/moonpcd_viewer.js'
+PAGES = ROOT / '_build/pages-preview/MoonPCD'
 
 
 def road_demo():
@@ -116,6 +120,9 @@ def equipment_demo():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pages', action='store_true', help='also build the static Pages candidate')
+    args = parser.parse_args()
     subprocess.run(['moon', 'build', '.', '--target', 'js', '--release'], cwd=HERE, check=True)
     demo, count = road_demo()
     equipment, dense_count = equipment_demo()
@@ -126,6 +133,12 @@ def main():
         if track == 2:
             struct.pack_into('<2f', demo_after, offset + 12, .25, -3.5)
     web = HERE / 'web'
+    core = Path(os.environ.get('MOON_HOME', Path.home() / '.moon')) / 'lib/core'
+    licenses = {
+        'LICENSE': (ROOT / 'LICENSE').read_text(encoding='utf-8'),
+        'MOONBIT-CORE-LICENSE': (core / 'LICENSE').read_text(encoding='utf-8'),
+        'MOONBIT-CORE-NOTICE': (core / 'NOTICE').read_text(encoding='utf-8'),
+    }
     parts = {
         'LICENSE': '<!-- MoonPCD\n' + (ROOT / 'LICENSE').read_text(encoding='utf-8') + '-->',
         'STYLES': (web / 'viewer.css').read_text(encoding='utf-8'),
@@ -135,14 +148,22 @@ def main():
         'DENSE_DEMO': b64encode(equipment).decode('ascii'),
         'DEPTH': (web / 'depth.js').read_text(encoding='utf-8'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),
+        'LICENSES': '\n\n'.join(f'{name}\n{escape(body)}' for name, body in licenses.items()),
     }
     html = (web / 'index.html').read_text(encoding='utf-8')
     for key, content in parts.items():
         html = html.replace(f'<!-- {key} -->', content)
     dest = ROOT / '_build/moonpcd-viewer.html'
     dest.parent.mkdir(exist_ok=True)
-    dest.write_text(html, encoding='utf-8')
+    dest.write_text(html.replace('<!-- ENTRY -->', 'road'), encoding='utf-8')
     print(f'{dest} ({dest.stat().st_size:,} bytes, {count:,} road points, {dense_count:,} equipment points)')
+    if args.pages:
+        PAGES.mkdir(parents=True, exist_ok=True)
+        (PAGES / 'index.html').write_text(html.replace('<!-- ENTRY -->', 'road-diff'), encoding='utf-8')
+        (PAGES / '.nojekyll').write_bytes(b'')
+        for name, body in licenses.items():
+            (PAGES / name).write_text(body, encoding='utf-8')
+        print(f'Pages artifact: {PAGES}')
 
 
 if __name__ == '__main__':

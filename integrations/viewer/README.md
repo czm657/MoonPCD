@@ -8,6 +8,17 @@ python3 integrations/viewer/build.py
 
 用浏览器打开生成的 `_build/moonpcd-viewer.html`。它是独立 HTML，可复制到另一台机器离线打开。初始场景包含 4,972 个合成道路回波。**设备近景**载入 17,637 点的合成泵组，包含圆筒、凸缘、细栏杆和彼此遮挡的部件。
 
+## 本机预览 Pages 候选
+
+```sh
+python3 integrations/viewer/build.py --pages
+python3 -m http.server 8765 --bind 127.0.0.1 --directory _build/pages-preview
+```
+
+浏览器访问 `http://127.0.0.1:8765/MoonPCD/`。也可双击 `_build/pages-preview/MoonPCD/index.html`。演示默认载入 430 点道路差异，并显示一个可见变化点的原始字段及前后值。选取自己的文件时仍由同一页面本地处理。
+
+`_build/pages-preview/MoonPCD/` 是部署根目录，其内容应作为一个整体交给静态站点构建。HTML 内含解码器和示例点云，页面底部可查看 MoonPCD 和 MoonBit 标准库许可。本候选还提供单独的许可文件。Pages 发布待审核，仓库里的[手动部署模板](pages-workflow.yml.example)位于 Actions 执行目录之外。
+
 - **打开 PCD** 支持 ASCII、binary 和 binary_compressed。解码由 MoonPCD 的 JavaScript 构建在 Web Worker 中完成。选择的文件只在浏览器内处理。
 - **拖动**旋转，**滚轮**缩放。画布获得焦点时也可用方向键和 `+` / `-`。
 - **着色字段**可选 `intensity`、`velocity` 等任意数值字段或单个分量。范围取可见预览记录中的有限值，跨零的速度使用以零为中心的对称范围。

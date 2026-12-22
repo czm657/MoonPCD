@@ -1,0 +1,54 @@
+name: Deploy MoonPCD demo to GitHub Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moonpcd-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned MoonBit
+        run: |
+          moon_home="$RUNNER_TEMP/moonbit"
+          bash tools/install-ci-moonbit.sh "$moon_home"
+          echo "MOON_HOME=$moon_home" >> "$GITHUB_ENV"
+          echo "$moon_home/bin" >> "$GITHUB_PATH"
+      - name: Verify Pages is configured
+        uses: actions/configure-pages@v5
+      - name: Build candidate
+        run: python3 integrations/viewer/build.py --pages
+      - name: Upload static files
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _build/pages-preview/MoonPCD
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy reviewed demo
+        id: deployment
+        uses: actions/deploy-pages@v4

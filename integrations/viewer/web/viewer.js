@@ -11,6 +11,8 @@ const surfaceLight = byId('surface-light');
 const surfels = byId('surfels');
 const colorSide = byId('color-side');
 const markChanges = byId('mark-changes');
+const opensWithDiff = document.body.dataset.entry === 'road-diff';
+byId('display-controls').open = !opensWithDiff;
 const number = new Intl.NumberFormat('zh-CN');
 const getters = {
   I8: 'getInt8', U8: 'getUint8', I16: 'getInt16', U16: 'getUint16',
@@ -65,6 +67,7 @@ function decode(inputs) {
       try {
         if (data.info.error) throw new Error(data.info.error);
         loadScene(data);
+        if (request === 1 && opensWithDiff) inspectChange();
       } catch (error) {
         report(error.message);
       }
@@ -172,6 +175,8 @@ function loadScene({ info, bytes, before, flags }) {
 function showDiff(info, points) {
   byId('diff-panel').hidden = info.compared === undefined;
   byId('diff-controls').hidden = !info.compared;
+  const inspect = byId('inspect-change');
+  inspect.hidden = true;
   if (info.compared === undefined) return;
   const total = byId('diff-total');
   const visible = byId('diff-visible');
@@ -182,6 +187,7 @@ function showDiff(info, points) {
   }
   total.textContent = `${number.format(info.changedPoints)} 个变化点 · ${number.format(info.changedComponents)} 个变化分量`;
   const highlighted = points.filter(point => point.changed).length;
+  inspect.hidden = highlighted === 0;
   const marking = markChanges.checked && highlighted > 0;
   visible.classList.toggle('highlight', marking);
   const metadata = info.metadataChanges ? ` · ${info.metadataChanges} 项元数据差异` : '';
@@ -418,13 +424,57 @@ function showSelection() {
   }
 }
 
-function select(x, y, box) {
-  if (!scene) return;
+function syncFrame() {
   // Reproject before hit-testing if a resize or camera change is pending.
   if (frame) {
     cancelAnimationFrame(frame);
     draw();
   }
+}
+
+function pickPoint(x, y) {
+  if (!scene.points.length) return null;
+  if (renderMode.value === 'depth' && depthRenderer) {
+    return depthRenderer.pick(x, y, canvas.clientWidth, canvas.clientHeight, 8);
+  }
+  const size = Number(pointSize.value);
+  let closest = null;
+  let best = 8 ** 2;
+  for (const p of scene.canvasOrder) {
+    const dx = Math.abs(p.sx - x), dy = Math.abs(p.sy - y);
+    const half = size * (1 + p.depth * .17) / 2;
+    if (dx <= half && dy <= half) {
+      closest = p;
+      best = 0;
+    } else if (dx ** 2 + dy ** 2 <= best) {
+      closest = p;
+      best = dx ** 2 + dy ** 2;
+    }
+  }
+  return closest?.i ?? null;
+}
+
+function inspectChange() {
+  syncFrame();
+  const candidates = scene.points.filter(p => p.changed && p.sx >= 0 && p.sx < canvas.clientWidth &&
+    p.sy >= 0 && p.sy < canvas.clientHeight);
+  // Sample candidates spatially across the original order, with bounded readbacks.
+  const steps = Math.min(32, candidates.length);
+  for (let i = 0; i < steps; i++) {
+    const p = candidates[Math.floor((i + .5) * candidates.length / steps)];
+    const hit = pickPoint(p.sx, p.sy);
+    if (!scene.info.changed[hit]) continue;
+    selected = new Set([hit]);
+    showSelection();
+    schedule();
+    return;
+  }
+  byId('selection').textContent = '请旋转或缩小视图，露出变化点后再选取。';
+}
+
+function select(x, y, box) {
+  if (!scene) return;
+  syncFrame();
   selected.clear();
   if (box) {
     const [left, right] = [Math.min(x, box.startX), Math.max(x, box.startX)];
@@ -432,25 +482,9 @@ function select(x, y, box) {
     for (const p of scene.points) {
       if (p.sx >= left && p.sx <= right && p.sy >= top && p.sy <= bottom) selected.add(p.i);
     }
-  } else if (renderMode.value === 'depth' && depthRenderer && scene.points.length) {
-    const hit = depthRenderer.pick(x, y, canvas.clientWidth, canvas.clientHeight, 8);
+  } else {
+    const hit = pickPoint(x, y);
     if (hit !== null) selected.add(hit);
-  } else if (scene.points.length) {
-    const size = Number(pointSize.value);
-    let closest = null;
-    let best = 8 ** 2;
-    for (const p of scene.canvasOrder) {
-      const dx = Math.abs(p.sx - x), dy = Math.abs(p.sy - y);
-      const half = size * (1 + p.depth * .17) / 2;
-      if (dx <= half && dy <= half) {
-        closest = p;
-        best = 0;
-      } else if (dx ** 2 + dy ** 2 <= best) {
-        closest = p;
-        best = dx ** 2 + dy ** 2;
-      }
-    }
-    if (closest) selected.add(closest.i);
   }
   showSelection();
   schedule();
@@ -566,10 +600,15 @@ byId('pair-form').addEventListener('submit', event => {
   event.currentTarget.reset();
   openCloud(`${before.name} → ${after.name}`, () => readFile(before), () => readFile(after));
 });
+function demoDiff() {
+  openCloud('合成道路 · 变更前 → 变更后', () => embedded('demo-data'), () => embedded('demo-after-data'));
+}
+
 byId('demo-diff').addEventListener('click', () => {
   pairDialog.close();
-  openCloud('合成道路 · 变更前 → 变更后', () => embedded('demo-data'), () => embedded('demo-after-data'));
+  demoDiff();
 });
+byId('inspect-change').addEventListener('click', inspectChange);
 byId('demo').addEventListener('click', demo);
 byId('dense-demo').addEventListener('click', () => openCloud('设备近景', () => embedded('dense-demo-data')));
 try {
@@ -579,4 +618,5 @@ try {
 }
 if (!depthRenderer) canvasFallback();
 new ResizeObserver(schedule).observe(canvas);
-demo();
+if (opensWithDiff) demoDiff();
+else demo();

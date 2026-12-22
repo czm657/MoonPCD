@@ -4,6 +4,12 @@ MoonPCD 读写 PCD 0.7 的 ASCII、binary 和 binary_compressed。核心库使�
 MoonBit，命令行和库都可以在 Linux x86-64 Native 上使用。Windows 用户可在 WSL2
 Ubuntu 中构建和运行。
 
+## 选择使用方式
+
+- **命令行**可从仓库或解压后的候选 ZIP 运行，下面的示例使用随包提供的合成点云。
+- **作为 MoonBit 依赖**按 [API 文档](../README.mbt.md#add-to-a-moonbit-project) 添加导入。用 `moon view czm657/moonpcd@0.1.0` 检查注册表版本，也可以直接在本地工作区接入 ZIP。
+- **看三维点云**可在完整仓库运行 `python3 integrations/viewer/build.py`。双击 `_build/moonpcd-viewer.html`，选择本地 PCD 或试用合成道路差异。`--pages` 同时生成项目子路径演示，默认显示变化点和前后值。[查看器构建与预览](https://github.com/czm657/MoonPCD/tree/main/integrations/viewer)
+
 ## 构建与自检
 
 安装 [MoonBit 工具链](https://www.moonbitlang.com/download)，然后在仓库根目录运行。
@@ -39,6 +45,12 @@ source=testdata/mixed_binary.pcd
 `stats` 可以看到坐标范围、有限值数量和 NaN 数量。`diff` 核对转存前后的尺寸、
 视点、字段声明和逐点值，退出码 0 表示相等，4 表示有差异。用 `--limit 0` 只打印
 总数。输出文件须使用新路径。
+
+```sh
+"$pcd" diff testdata/mixed_binary.pcd testdata/changed.pcd --limit 1
+```
+
+这组文件只在第二点的 `ring` 上不同，输出 `point 2 ring: expected 7, actual 6`。比较按文件中原有点序进行，转换和字段提取会保留点序，无空间重配对。
 
 如果上游软件改变了声明顺序，使用 `diff --by-name` 按原字段名对齐后再比较。
 同名字段仍需匹配类型和分量数，缺列、多列和不匹配的声明都会列为差异。
@@ -175,6 +187,15 @@ python3 tools/benchmark_stream.py --mib 100 1024
   返回错误。
 - GitHub Actions 检查格式、Native 构建、单元测试和 CLI 黑盒。
   [PCL 互读](../README.md#independent-pcl-validation)是可选本地验收。
+- 浏览器查看器完整解码后保留最多 30,000 个样本和 8 MiB 样本记录，需要单分量 `x/y/z`。对比会统计全量差异，并优先保留稀少的变化点。文件在浏览器内处理。
+
+## 互操作验证范围
+
+| 接入 | 已验证的流程 |
+| --- | --- |
+| [PCL 1.14.0](../README.md#independent-pcl-validation) | 三种 PCD 编码双向互读，4 组合成 schema 和公开 bun0，共 30 项。1–3 条记录的 PCL 压缩写入边界另有记录 |
+| [ROS 2 Humble](https://github.com/czm657/MoonPCD/tree/main/integrations/ros2) | rosbags 离线 CDR 往返，覆盖 8 种标量、大小端、行填充和有组织点云。实时话题和 TF 尚未接入 |
+| [LAS](https://github.com/czm657/MoonPCD/tree/main/integrations/moonlas) | MoonLAS 与 laspy 核对 LAS 点格式 0–10，示例从 PCD 裁剪结果选回原始 LAS 点记录 |
 
 压缩布局和 LZF 字节格式分别参考
 [PCL 的 PCD 0.7 文档](https://pointclouds.org/documentation/tutorials/pcd_file_format.html)

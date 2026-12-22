@@ -1,2 +1,22 @@
-# Each integration is a separate downstream module with its own dependencies.
-/integrations/
+# Source distribution. Keep the CLI, runnable examples, docs and synthetic fixtures.
+/*
+!/*.mbt
+!/*.mbti
+!/moon.mod
+!/moon.pkg
+!/LICENSE
+!/README.md
+!/README.mbt.md
+!/cmd/
+!/docs/
+!/examples/
+!/testdata/
+!/tools/
+
+# Local review and build material, including nested caches inside allowed trees.
+/docs/release-review.zh-CN.md
+**/__pycache__/
+**/*.pyc
+**/_build/
+**/node_modules/
+**/*.tmp
