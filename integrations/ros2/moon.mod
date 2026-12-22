@@ -8,4 +8,6 @@ import {
 
 readme = "README.md"
 
+license = "MIT"
+
 description = "Convert ROS 2 PointCloud2 layouts and MoonPCD point clouds"

@@ -9,4 +9,6 @@ import {
 
 readme = "README.md"
 
+license = "MIT"
+
 description = "Select LAS records using MoonPCD and MoonLAS"

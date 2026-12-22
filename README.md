@@ -334,3 +334,13 @@ The reader validates the size words before allocating the decompression buffer.
 The writer groups components by field as required by PCD and emits literal
 blocks and backward matches. Incompressible inputs may grow slightly.
 The library uses MoonBit core and does not require PCL or a GPU.
+
+## License
+
+MoonPCD is licensed under the [MIT License](LICENSE). This covers the core
+library, CLI, examples, and the MoonPCD code in `integrations/`.
+Third-party dependencies retain their own licenses.
+
+MoonPCD 的核心库、命令行工具、示例和集成代码均采用 [MIT 许可证](LICENSE)。
+第三方依赖沿用各自的许可证。分发含 MoonLAS 的程序时，请同时保留
+[MoonLAS 的版权和许可声明](integrations/moonlas/README.md)。

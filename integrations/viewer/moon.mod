@@ -12,4 +12,6 @@ import {
 
 readme = "README.md"
 
+license = "MIT"
+
 description = "Offline browser preview for point clouds decoded by MoonPCD"

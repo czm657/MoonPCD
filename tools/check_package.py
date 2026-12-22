@@ -18,6 +18,8 @@ def main():
     with TemporaryDirectory(prefix="moonpcd-consumer-") as tmp:
         root = Path(tmp)
         with ZipFile(archive) as z:
+            if z.read("LICENSE") != (ROOT / "LICENSE").read_bytes():
+                raise ValueError("Packaged LICENSE differs from the repository license")
             for name in z.namelist():
                 if {"integrations", ".deps", "_build", ".mooncakes"}.intersection(Path(name).parts):
                     raise ValueError(f"Unexpected package entry: {name}")

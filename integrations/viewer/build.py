@@ -127,6 +127,7 @@ def main():
             struct.pack_into('<2f', demo_after, offset + 12, .25, -3.5)
     web = HERE / 'web'
     parts = {
+        'LICENSE': '<!-- MoonPCD\n' + (ROOT / 'LICENSE').read_text(encoding='utf-8') + '-->',
         'STYLES': (web / 'viewer.css').read_text(encoding='utf-8'),
         'DECODER': DECODER.read_text(encoding='utf-8'),
         'DEMO': b64encode(demo).decode('ascii'),
