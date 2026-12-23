@@ -1,8 +1,24 @@
-# MoonPCD 0.1.0 发布审核
+# MoonPCD 本地发布审核
+
+## 0.2.0 候选
+
+Mooncakes 上的 0.1.0 与在线演示保留原状。0.2.0 是本地清单版本，尚未发布。
+新版本增加点记录编辑、四种滤波、分段读取、近邻查询与空间索引。
+
+在完整工程根目录运行 `python3 tools/check_package.py`。脚本核对近邻、ROS 2、LAS 和查看器的
+MoonPCD 依赖版本，再从本地生成的库包检查许可证、清单、核心源码与可执行示例。
+验证某一份可信的完整源码快照时，用 `python3 tools/check_package.py --source-zip path/to/source.zip`。
+可查阅[中文快速上手](quickstart.zh-CN.md#构建与自检)了解两种包的区别。
+
+发布前仍需复查注册表的可用版本和权限。发布后应在无本地 `moon.work` 的项目里依赖
+`czm657/moonpcd@0.2.0`，按打包的 API 示例分别运行 Native 和 JS 测试。在线演示由单独工作流部署，
+需独立检查全量框选、滤波、报告复查和空间细节入口。
+
+## 0.1.0 历史记录
 
 `0.1.0` 的发布材料从 `7f8536d` 的 MIT 版本开始准备。本文保留本地 ZIP、文档、静态站点的检查和发布流程。
 
-## Mooncakes 候选与预检
+### Mooncakes 候选与预检
 
 | 项目 | 候选值 |
 | --- | --- |
@@ -28,14 +44,14 @@ moon view czm657 --json
 
 初次审核时，公开注册表对上述三个查询返回 HTTP 404。发布前用 `moon whoami` 核对登录身份，再查询目标版本是否已存在。公开查询的 404 无法确认命名空间的控制权。[MoonBit 发布与元数据说明](https://docs.moonbitlang.com/en/stable/toolchain/moon/package-manage-tour.html)
 
-### 正式发布流程
+### 首版发布流程
 
 1. 按授权范围提交这组本地改动。若授权推送，等待对应提交的 CI，核对审核内容与最终归档一致。
 2. 由有权使用 `czm657` 命名空间的账号在 Mooncakes 登录或注册，并核对 `moon whoami`。凭据由官方工具保存在用户环境中。若命名空间不一致或目标版本已存在，先重新审核包名或版本。
 3. 重新运行 `moon view czm657/moonpcd@0.1.0 --json` 和 `python3 tools/check_package.py`，核对候选后才执行 `moon publish`。
 4. 发布后运行 `moon view czm657/moonpcd@0.1.0 --json` 核对注册表元数据。在全新模块写入 `czm657/moonpcd@0.1.0` 并添加 `@moonpcd` 导入，按 API 文档运行 Native 和 JS 测试。该复验使用注册表依赖，工作区内不包含本地 MoonPCD 源码。检查 Mooncakes 上显示的说明页、许可证和公开函数。
 
-## GitHub Pages 候选
+### GitHub Pages 候选
 
 ```sh
 python3 integrations/viewer/build.py --pages

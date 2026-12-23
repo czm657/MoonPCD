@@ -3,7 +3,7 @@ name = "czm657/moonpcd_ros2"
 version = "0.1.0"
 
 import {
-  "czm657/moonpcd@0.1.0",
+  "czm657/moonpcd@0.2.0",
 }
 
 readme = "README.md"

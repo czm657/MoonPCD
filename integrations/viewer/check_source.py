@@ -16,9 +16,14 @@ SOURCE = {".mbt", ".mbti", ".js", ".cjs", ".mjs", ".py", ".cpp", ".md", ".css", 
 MANIFESTS = {"moon.mod", "moon.pkg", "moon.work"}
 REQUIRED = {
     "moon.mod", "LICENSE", "binary_file.mbt", "spatial.mbt", "edit_points.mbt",
+    "filter.mbt", "filter_wbtest.mbt", "lod.mbt", "lod_wbtest.mbt",
     "cmd/moonpcd/main.mbt", "examples/neighbors/main.mbt",
     "integrations/viewer/range_preview.mbt", "integrations/viewer/spatial_preview.mbt",
     "integrations/viewer/web/editor.js", "integrations/viewer/web/spatial.js",
+    "integrations/viewer/lod_preview.mbt", "integrations/viewer/web/lod.js",
+    "integrations/viewer/web/full-edit.js", "integrations/viewer/check_full_edit.cjs",
+    "integrations/viewer/check_lod.cjs", "integrations/viewer/check_lod_edges.cjs",
+    "integrations/viewer/check_lod_render.cjs",
     "integrations/viewer/make_report_demo.py", "integrations/viewer/check_spatial.cjs",
 }
 

@@ -4,11 +4,14 @@ MoonPCD 读写 PCD 0.7 的 ASCII、binary 和 binary_compressed。核心库使�
 MoonBit，命令行和库都可以在 Linux x86-64 Native 上使用。Windows 用户可在 WSL2
 Ubuntu 中构建和运行。
 
-## 选择使用方式
+## 版本与使用方式
+
+这份手册对应本地候选版 **0.2.0**。[Mooncakes](https://mooncakes.io/docs/czm657/moonpcd)
+已发布的 0.1.0 可用于基础读写和比较。试用分段取点、全量框选、滤波和空间索引时，请使用候选版。
 
 - **命令行**可从仓库或解压后的候选 ZIP 运行，下面的示例使用随包提供的合成点云。
-- **作为 MoonBit 依赖**按 [API 文档](../README.mbt.md#add-to-a-moonbit-project) 添加导入。用 `moon view czm657/moonpcd@0.1.0` 检查注册表版本，也可以直接在本地工作区接入 ZIP。
-- **看三维点云**可在完整仓库运行 `python3 integrations/viewer/build.py`。双击 `_build/moonpcd-viewer.html`，选择本地 PCD 或试用合成道路差异。`--pages` 同时生成项目子路径演示，默认显示变化点和前后值。[查看器构建与预览](https://github.com/czm657/MoonPCD/tree/main/integrations/viewer)
+- **作为 MoonBit 依赖**。将库包解压到 `moonpcd/`，在同级目录创建 `app/` 和 `moon.work`，按 [API 文档](../README.mbt.md#add-to-a-moonbit-project)添加导入。示例中的 `example/consumer` 是调用方，依赖版本为 `czm657/moonpcd@0.2.0`。本地工作区直接使用解压后的代码。
+- **看三维点云**。完整源码含 `integrations/viewer`，库包不含查看器。从完整源码根目录运行 `python3 integrations/viewer/build.py`，双击 `_build/moonpcd-viewer.html`。加 `--pages` 可另建静态演示，默认显示合成道路上的变化点和前后值。[在线演示](https://czm657.github.io/MoonPCD/)仍是较早的版本。
 
 ## 构建与自检
 
@@ -23,7 +26,26 @@ moon check --target native
 moon build --target native
 moon test --target native
 python3 tools/check_cli.py
+python3 tools/check_package.py
 ```
+
+`check_package.py` 需要 Python 3、MoonBit 和 Node.js。它会重新生成本地库包，
+解压后按 API 文档创建独立应用，在 Native 和 JS 后端运行三组测试。第一组核对读写和字段重排。
+[滤波示例](../README.mbt.md#point-filters)保留相邻的三个点并核对完整记录。
+[空间索引示例](../README.mbt.md#spatial-levels-of-detail)跨两个数据块取回原始索引 1、3，
+即界面里的第 2、4 点。脚本还测试命令行、质心与近邻应用，无需登录或发布。
+
+若解压目录位于另一个仓库忽略的 `_build/` 内，打包可能得到空 ZIP。
+已有可信的 `check_source.py` 完整源码快照时，可在仓库根目录运行以下命令。
+将 `path/to/source.zip` 换成实际路径，勿传入库包或未经核查的代码。
+
+```sh
+python3 tools/check_package.py --source-zip path/to/source.zip \
+  --save-package _build/czm657-moonpcd-0.2.0.zip
+```
+
+脚本在系统临时目录构建并验证。可选的 `--save-package` 在通过后保留库包，
+需指定已有目录中的新文件路径。命令不上传任何文件。
 
 ## 雷达点云处理
 
@@ -197,7 +219,8 @@ python3 tools/benchmark_stream.py --mib 100 1024
   返回错误。
 - GitHub Actions 检查格式、Native 构建、单元测试和 CLI 黑盒。
   [PCL 互读](../README.md#independent-pcl-validation)是可选本地验收。
-- 浏览器查看器完整解码后保留最多 30,000 个样本和 8 MiB 样本记录，需要单分量 `x/y/z`。对比会统计全量差异，并优先保留稀少的变化点。文件在浏览器内处理。
+- 浏览器查看器要求单分量 `x/y/z`。快速预览最多显示 30,000 点，数据区超过 64 MiB 的小端 binary 可分段读取。按报告跳转只检查读取到的记录，完整比较请用 CLI。打开单个文件后可选择 **随视图加载空间细节**，在建好索引后放大查看原始记录。
+- **框选全部原始点** 按框选时的相机与视口计算，会包含被遮挡的点。确认操作前可核对预览与全量命中数。体素降采样限 100 万输入点，半径与统计滤波限 20 万输入点，三者均受整云大小限制。大文件可直接按字段范围分块筛选。
 
 ## 互操作验证范围
 

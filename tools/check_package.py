@@ -1,5 +1,6 @@
 """Build and run a separate MoonBit consumer against the local package ZIP."""
 
+import argparse
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -13,7 +14,26 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_DOC = "README.mbt.md"
 
 
-def extract_candidate(archive, destination):
+def check_dependency(location, manifest, version):
+    imports = re.findall(r'"czm657/moonpcd@([^"]+)"', manifest)
+    if imports != [version]:
+        raise ValueError(f"{location}: expected czm657/moonpcd@{version}, found {imports}")
+
+
+def check_versions(source):
+    manifest = (source / "moon.mod").read_text(encoding="utf-8")
+    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)[1]
+    # Local moon.work resolution can hide a stale dependency declaration.
+    consumers = [source / "examples/neighbors/moon.mod"]
+    if (source / "integrations").is_dir():
+        consumers.extend(source / "integrations" / name / "moon.mod"
+                         for name in ("moonlas", "ros2", "viewer"))
+    for path in consumers:
+        check_dependency(path, path.read_text(encoding="utf-8"), version)
+    return version
+
+
+def extract_candidate(archive, destination, source):
     required = {
         "moon.mod", "moon.pkg", "LICENSE", "README.md", PACKAGE_DOC,
         "pkg.generated.mbti", "docs/quickstart.zh-CN.md", "testdata/mixed_binary.pcd",
@@ -21,7 +41,7 @@ def extract_candidate(archive, destination):
         "examples/neighbors/main.mbt", "examples/neighbors/moon.pkg", "examples/neighbors/README.md",
         "examples/neighbors/moon.mod", "examples/neighbors/moon.work",
         "tools/check_neighbors.py", "tools/check_neighbors_pcl.py", "tools/pcl_neighbors.cpp",
-        "binary_file.mbt", "spatial.mbt",
+        "binary_file.mbt", "spatial.mbt", "edit_points.mbt", "filter.mbt", "lod.mbt",
     }
     allowed_dir = {"cmd", "docs", "examples", "testdata", "tools"}
     with ZipFile(archive) as z:
@@ -29,12 +49,12 @@ def extract_candidate(archive, destination):
         if bad_entry:
             raise ValueError(f"Archive CRC mismatch: {bad_entry}")
         names = z.namelist()
+        if not names:
+            raise ValueError("Empty package. Check parent Git ignore rules, or run "
+                             "tools/check_package.py --source-zip path/to/source.zip "
+                             "from a trusted full source snapshot.")
         if len(set(names)) != len(names) or required - set(names):
             raise ValueError(f"Package entry mismatch. Missing {sorted(required - set(names))}")
-        if z.read("LICENSE") != (ROOT / "LICENSE").read_bytes():
-            raise ValueError("Packaged LICENSE differs from the repository license")
-        if z.read("moon.mod") != (ROOT / "moon.mod").read_bytes():
-            raise ValueError("Packaged manifest differs from the repository manifest")
         for name in names:
             path = PurePosixPath(name)
             blocked = {".deps", "_build", ".mooncakes", "__pycache__", "node_modules", "target", "integrations"}
@@ -47,9 +67,11 @@ def extract_candidate(archive, destination):
                     raise ValueError(f"Unexpected package directory: {name}")
             elif name not in required and path.suffix not in {".mbt", ".mbti"}:
                 raise ValueError(f"Unexpected package root entry: {name}")
+            if z.read(name) != (source / name).read_bytes():
+                raise ValueError(f"Packaged file differs from its source: {name}")
         z.extractall(destination)
         print(f"Audited {len(names)} files in {archive.name}")
-        return z.read(PACKAGE_DOC).decode("utf-8")
+        return (destination / PACKAGE_DOC).read_text(encoding="utf-8")
 
 
 def check_neighbors(root, core):
@@ -60,7 +82,7 @@ def check_neighbors(root, core):
     app.mkdir()
     for name in ("moon.mod", "moon.pkg", "main.mbt"):
         shutil.copyfile(example / name, app / name)
-    (root / "moon.work").write_text('members = ["core", "neighbors"]\n')
+    (root / "moon.work").write_text('members = ["moonpcd", "neighbors"]\n')
     subprocess.run(["moon", "fmt", "--check", "."], cwd=app, check=True)
     subprocess.run(["moon", "build", ".", "--target", "native", "--release"],
                    cwd=app, check=True)
@@ -69,27 +91,37 @@ def check_neighbors(root, core):
                    cwd=core, check=True)
 
 
-def main():
-    manifest = (ROOT / "moon.mod").read_text(encoding="utf-8")
-    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)[1]
-    subprocess.run(["moon", "package", "--list"], cwd=ROOT, check=True)
-    archive = ROOT / "_build/publish" / f"czm657-moonpcd-{version}.zip"
+def write_consumer(root, guide, version):
+    # Use the documented files verbatim, so typos in the public quickstart fail CI.
+    configs = dict(re.findall(r"^`([^`\n]+)`\n\n```text\n(.*?)^```$", guide, re.M | re.S))
+    examples = re.findall(r"^```mbt check\n(.*?)^```$", guide, re.M | re.S)
+    code = "\n".join(examples)
+    required = ("moon.work", "app/moon.mod", "app/moon.pkg")
+    for name in required:
+        if name not in configs:
+            raise ValueError(f"{PACKAGE_DOC} is missing {name}")
+    check_dependency(PACKAGE_DOC, configs["app/moon.mod"], version)
+    for api in ("@moonpcd.encode(", ".filter_range(", ".voxel_downsample(",
+                ".radius_filter(", ".statistical_filter(", "@moonpcd.lod_builder(", ".view("):
+        if api not in code:
+            raise ValueError(f"{PACKAGE_DOC} has no checked example for {api}")
+    app = root / "app"
+    app.mkdir()
+    for name in required:
+        (root / name).write_text(configs[name], encoding="utf-8")
+    (app / "consumer_test.mbt").write_text(code, encoding="utf-8")
+    return app
+
+
+def verify(source):
+    version = check_versions(source)
+    subprocess.run(["moon", "package", "--list"], cwd=source, check=True)
+    archive = source / "_build/publish" / f"czm657-moonpcd-{version}.zip"
     with TemporaryDirectory(prefix="moonpcd-consumer-") as tmp:
         root = Path(tmp)
-        core = root / "core"
-        guide = extract_candidate(archive, core)
-        (root / "moon.work").write_text('members = ["core", "app"]\n')
-        app = root / "app"
-        app.mkdir()
-        (app / "moon.mod").write_text(
-            'name = "example/consumer"\nversion = "0.1.0"\n'
-            f'import {{ "czm657/moonpcd@{version}" }}\n'
-        )
-        (app / "moon.pkg").write_text('import { "czm657/moonpcd" @moonpcd } for "test"\n')
-        examples = re.findall(r"^```mbt check\n(.*?)^```$", guide, re.M | re.S)
-        if not examples:
-            raise ValueError(f"{PACKAGE_DOC} has no checked API example")
-        (app / "consumer_test.mbt").write_text("\n".join(examples), encoding="utf-8")
+        core = root / "moonpcd"
+        guide = extract_candidate(archive, core, source)
+        app = write_consumer(root, guide, version)
         for target in ("native", "js"):
             subprocess.run(["moon", "test", ".", "--target", target], cwd=app, check=True)
         subprocess.run(["moon", "run", "examples/centroid", "--target", "native"], cwd=core, check=True)
@@ -100,7 +132,43 @@ def main():
         if result.returncode != 4 or "point 2 ring: expected 7, actual 6" not in result.stdout:
             raise ValueError(f"Packaged diff example failed: {result.returncode}\n{result.stdout}")
         check_neighbors(root, core)
-    print(f"Verified {archive.name} with clean Native/JS consumers, neighbors, CLI and centroid examples")
+    print(f"Verified {archive.name} with clean Native/JS consumers including filters and LOD, "
+          "neighbors, CLI and centroid examples")
+    return archive
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-zip", type=Path,
+                        help="build a trusted full source ZIP from check_source.py outside the checkout")
+    parser.add_argument("--save-package", type=Path,
+                        help="keep the verified library ZIP from --source-zip at a new path")
+    args = parser.parse_args()
+    if args.source_zip is None:
+        if args.save_package:
+            parser.error("--save-package requires --source-zip")
+        verify(ROOT)
+        return
+    # Build the exact snapshot outside the parent's ignored _build/ directory.
+    with TemporaryDirectory(prefix="moonpcd-source-") as tmp, ZipFile(args.source_zip) as archive:
+        names = archive.namelist()
+        if "integrations/viewer/moon.mod" not in names:
+            parser.error("Expected a full source ZIP, not a library package")
+        if len(names) != len({name.casefold() for name in names}):
+            parser.error("Duplicate or case-colliding source paths")
+        blocked = {"_build", ".git", "node_modules", ".mooncakes", ".deps", "__pycache__", "target"}
+        for entry in archive.infolist():
+            path = PurePosixPath(entry.filename)
+            if (path.is_absolute() or str(path) != entry.orig_filename or "\\" in entry.filename
+                    or ":" in entry.filename or entry.file_size > 4 * 1024**2
+                    or any(p.lower() in blocked or p.endswith((" ", ".")) for p in path.parts)):
+                parser.error(f"Unexpected source entry: {entry.filename}")
+        archive.extractall(tmp)
+        package = verify(Path(tmp))
+        if args.save_package:
+            with args.save_package.open("xb") as output:
+                output.write(package.read_bytes())
+            print(f"Saved verified library ZIP to {args.save_package}")
 
 
 if __name__ == "__main__":

@@ -6,13 +6,21 @@ pub fn diff_preview(Bytes, Bytes) -> Preview
 
 pub fn edit_append(Bytes, Bytes) -> Preview
 
+pub fn edit_binary(Bytes) -> Preview
+
 pub fn edit_filter(Bytes, FixedArray[Int32], Bool) -> Preview
 
 pub fn edit_header(Bytes, Double, Int32) -> Preview
 
 pub fn edit_records(Bytes, Bytes) -> Preview
 
+pub fn edit_scan_block(Bytes, Double, Int32, Bytes, String, Int32, Double, Double) -> Preview
+
 pub fn edit_size(Bytes) -> Preview
+
+pub fn edit_spatial_filter(Bytes, String, Double, Int32) -> Preview
+
+pub fn lod_session(Bytes, Double) -> Preview
 
 pub fn preview(Bytes) -> Preview
 

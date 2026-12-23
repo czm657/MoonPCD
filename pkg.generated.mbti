@@ -26,6 +26,8 @@ pub fn from_rows(Metadata, Array[Array[Value]]) -> Cloud raise PcdError
 
 pub fn layout(Array[(String, Scalar, Int32)]) -> Layout raise PcdError
 
+pub fn lod_builder(Layout, SpatialBounds, Int32) -> LodBuilder raise PcdError
+
 pub fn metadata(Layout, Int32, Int32, viewpoint? : Array[Double]) -> Metadata raise PcdError
 
 pub fn nearest_points((Double, Double, Double), Int32, Int32, keep_records? : Layout) -> NearestPoints raise PcdError
@@ -52,7 +54,9 @@ pub struct BinaryBlock {
 }
 pub fn BinaryBlock::as_cloud(Self) -> Cloud raise PcdError
 pub fn BinaryBlock::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
+pub fn BinaryBlock::range_matches(Self, String, Double, Double, component? : Int32) -> Bytes raise PcdError
 pub fn BinaryBlock::records(Self) -> BytesView
+pub fn BinaryBlock::xyz_bounds(Self) -> SpatialBounds? raise PcdError
 
 pub struct BinaryComparison {
   points_compared : Bool
@@ -108,9 +112,13 @@ pub fn Cloud::compare(Self, Self, max_details? : Int32, by_name? : Bool, visit_c
 pub fn Cloud::crop_box(Self, (Double, Double, Double), (Double, Double, Double)) -> Self raise PcdError
 pub fn Cloud::field_stats(Self, String) -> ArrayView[ComponentStats] raise PcdError
 pub fn Cloud::filter_points(Self, ArrayView[Int32], keep? : Bool) -> Self raise PcdError
+pub fn Cloud::filter_range(Self, String, Double, Double, component? : Int32) -> Self raise PcdError
 pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
+pub fn Cloud::radius_filter(Self, Double, Int32) -> Self raise PcdError
 pub fn Cloud::records(Self) -> BytesView
 pub fn Cloud::select_fields(Self, ArrayView[String]) -> Self raise PcdError
+pub fn Cloud::statistical_filter(Self, Int32, Double) -> Self raise PcdError
+pub fn Cloud::voxel_downsample(Self, Double) -> Self raise PcdError
 
 pub struct Comparison {
   difference_count : Int32
@@ -169,6 +177,24 @@ pub struct Layout {
 pub fn Layout::field(Self, String) -> Field?
 pub fn Layout::fields(Self) -> ArrayView[Field]
 
+pub struct LodBuilder {
+  // private fields
+}
+pub fn LodBuilder::add(Self, BinaryBlock) -> Unit raise PcdError
+pub fn LodBuilder::finish(Self, Int32) -> LodTree raise PcdError
+
+pub struct LodTree {
+  samples : Int32
+  depth : Int32
+  // private fields
+}
+pub fn LodTree::view(Self, Int32, (SpatialBounds) -> Double) -> LodView raise PcdError
+
+pub struct LodView {
+  indexes : Array[Int32]
+  records : Bytes
+}
+
 #derive(@debug.Debug)
 pub struct Metadata {
   layout : Layout
@@ -205,6 +231,7 @@ pub(all) struct SpatialBounds {
   min : (Double, Double, Double)
   max : (Double, Double, Double)
 }
+pub fn SpatialBounds::union(Self, Self) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Value {

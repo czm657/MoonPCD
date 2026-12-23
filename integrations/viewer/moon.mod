@@ -7,7 +7,7 @@ preferred_target = "js"
 supported_targets = "js"
 
 import {
-  "czm657/moonpcd@0.1.0",
+  "czm657/moonpcd@0.2.0",
 }
 
 readme = "README.md"

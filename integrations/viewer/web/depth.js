@@ -9,28 +9,49 @@ function cachedSurfaceNormals(points) {
 function surfaceNormals(points) {
   const radius = Math.max(.012, Math.min(.060, 6 / Math.sqrt(points.length)));
   const unknown = [0, 0, 0, 0];
+  // Each point is normalized to [-1, 1]. Even at the minimum radius the
+  // full span fits into 256 cells per axis, including the neighbor halo.
   const bins = new Map();
-  const cell = ([x, y, z]) => [Math.floor(x / radius), Math.floor(y / radius), Math.floor(z / radius)];
-  const key = (x, y, z) => (x * 256 + y) * 256 + z;
-  const cells = points.map(p => cell(p.coord));
-  for (const [i, c] of cells.entries()) {
-    const id = key(...c);
-    if (!bins.has(id)) bins.set(id, []);
-    const bin = bins.get(id);
-    // Bound work for duplicate coordinates and very uneven coverage.
-    if (bin.length < 32) bin.push(i);
+  const xyz = new Float64Array(points.length * 3);
+  const offsets = [];
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+    offsets.push((x * 256 + y) * 256 + z);
   }
-  return points.map((point, i) => {
-    const [cx, cy, cz] = cells[i];
-    const [px, py, pz] = point.coord;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i].coord;
+    const id = (Math.floor(p[0] / radius) * 256 + Math.floor(p[1] / radius)) * 256 + Math.floor(p[2] / radius);
+    xyz[3 * i] = p[0]; xyz[3 * i + 1] = p[1]; xyz[3 * i + 2] = p[2];
+    if (!bins.has(id)) bins.set(id, []);
+    bins.get(id).push(i);
+  }
+  const normals = new Array(points.length);
+  const neighbors = [];
+  // Visit the 27 neighboring cells once per occupied cell. Retain the
+  // original traversal order, sample cap and floating-point arithmetic.
+  for (const [id, members] of bins) {
+    neighbors.length = 0;
+    for (const offset of offsets) {
+      const other = bins.get(id + offset);
+      if (other) neighbors.push(other);
+    }
+    let last = -1;
+    for (const i of members) {
+      const x = xyz[i * 3], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
+      const duplicate = last >= 0 && x === xyz[last * 3] && y === xyz[last * 3 + 1] && z === xyz[last * 3 + 2];
+      normals[i] = duplicate ? normals[last] : estimate(x, y, z);
+      last = i;
+    }
+  }
+  return normals;
+
+  function estimate(px, py, pz) {
     let n = 0, weight = 0;
     let sx = 0, sy = 0, sz = 0, xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
-      const nearby = bins.get(key(cx + a, cy + b, cz + c));
-      if (!nearby) continue;
-      for (const j of nearby) {
-        const [x, y, z] = points[j].coord;
-        const dx = x - px, dy = y - py, dz = z - pz;
+    for (let t = 0; t < neighbors.length; t++) {
+      const nearby = neighbors[t], limit = Math.min(32, nearby.length);
+      for (let k = 0; k < limit; k++) {
+        const j = nearby[k] * 3;
+        const dx = xyz[j] - px, dy = xyz[j + 1] - py, dz = xyz[j + 2] - pz;
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 <= 1e-12 || d2 >= radius * radius) continue;
         const w = 1 - d2 / (radius * radius);
@@ -54,7 +75,7 @@ function surfaceNormals(points) {
     const residual = a * (xx * a + xy * b + xz * c) + b * (xy * a + yy * b + yz * c) + c * (xz * a + yz * b + zz * c);
     if (residual > .042 * trace * length * length) return unknown;
     return [a / length, b / length, c / length, .84 * radius / Math.sqrt(weight)];
-  });
+  }
 }
 
 // Opaque point sprites, an ID buffer for picking, and depth-based edge shading.
@@ -83,10 +104,10 @@ function createDepthRenderer(onLoss) {
     return linked;
   }
 
-  const pointsProgram = program(`
+  const pointVertex = `
     layout(location=0) in vec3 position;
     layout(location=1) in vec3 shade;
-    layout(location=2) in vec2 pointInfo;
+    layout(location=2) in vec3 pointInfo;
     layout(location=3) in vec4 surface;
     uniform float size;
     uniform float scale;
@@ -96,12 +117,17 @@ function createDepthRenderer(onLoss) {
     uniform vec3 lightDirection;
     uniform bool lighting;
     uniform bool surfels;
+    uniform bool corePass;
     flat out vec3 rgb;
     flat out vec2 idAndMark;
     flat out vec3 disk;
+    flat out float coverage;
+    flat out float footprint;
     void main() {
       gl_Position = vec4(position.xy, -position.z * .5, 1.);
-      float diameter = max(1., size * (1. + position.z * .17));
+      // In the unlit LOD path surface.w carries the original footprint.
+      float factor = corePass && surface.w > 0. ? surface.w : pointInfo.z;
+      float diameter = max(1., size * (1. + position.z * .17) * factor);
       gl_PointSize = diameter;
       vec3 normal = surface.xyz;
       float facing = dot(cameraDirection, normal);
@@ -119,11 +145,16 @@ function createDepthRenderer(onLoss) {
         light = .54 + .53 * max(0., dot(lightDirection, towardCamera));
       }
       rgb = clamp(shade * light, 0., 1.);
-      idAndMark = pointInfo;
-    }`, `
+      idAndMark = pointInfo.xy;
+      coverage = 1.;
+      if (!lighting && !surfels && surface.w != 0.) coverage = surface.w < 0. || corePass ? .5 : .25;
+      footprint = gl_PointSize;
+    }`;
+  const pointsProgram = program(pointVertex, `
     flat in vec3 rgb;
     flat in vec2 idAndMark;
     flat in vec3 disk;
+    flat in float coverage;
     layout(location=0) out vec4 color;
     layout(location=1) out vec4 pointId;
     void main() {
@@ -132,8 +163,37 @@ function createDepthRenderer(onLoss) {
       if (dot(p, p) + dz * dz > 1.) discard;
       gl_FragDepth = gl_FragCoord.z - .25 * dz * disk.z;
       int id = int(idAndMark.x);
-      color = vec4(rgb, 1.);
+      color = vec4(rgb, coverage);
       pointId = vec4(vec3(float(id & 255), float((id >> 8) & 255), float((id >> 16) & 255)) / 255., idAndMark.y);
+    }`);
+  // Float16 accumulation permits weighted overlaps without saturating at one.
+  // Surface coverage and picking still work on devices without the extension.
+  const blendProgram = gl.getExtension('EXT_color_buffer_float') && program(pointVertex, `
+    flat in vec3 rgb;
+    flat in float footprint;
+    uniform sampler2D colors;
+    uniform sampler2D depths;
+    uniform float depthPerPixel;
+    uniform float pixelRatio;
+    out vec4 sum;
+    void main() {
+      ivec2 pixel = ivec2(gl_FragCoord.xy);
+      vec4 visible = texelFetch(colors, pixel, 0);
+      if (visible.a == 0. || visible.a > .75) discard;
+      vec2 p = 2. * gl_PointCoord - 1.;
+      float radius2 = dot(p, p);
+      if (radius2 >= 1.) discard;
+      float depth = texelFetch(depths, pixel, 0).r;
+      float cssDistance = .5 * footprint * sqrt(radius2) / pixelRatio;
+      float delta = abs(depth - gl_FragCoord.z);
+      // Estimate depth change over a few pixels on a sloped surface.
+      // The upper bound protects depth edges when zoomed out.
+      float limit = min(.003, depthPerPixel * (.6 + .65 * cssDistance));
+      float contrast = max(max(abs(rgb.r - visible.r), abs(rgb.g - visible.g)), abs(rgb.b - visible.b));
+      float weight = (1. - radius2) * (1. - radius2) * (1. - smoothstep(.24, .53, contrast))
+        * (1. - smoothstep(.35 * limit, limit, delta));
+      if (weight <= 0.) discard;
+      sum = vec4(rgb * weight, weight);
     }`);
   const compositeProgram = program(`
     void main() {
@@ -143,16 +203,76 @@ function createDepthRenderer(onLoss) {
     uniform sampler2D colors;
     uniform sampler2D depths;
     uniform sampler2D ids;
+    uniform sampler2D sums;
     uniform float strength;
     uniform float pixelRatio;
+    uniform float depthPerPixel;
     uniform bool mark;
+    uniform bool enhanced;
+    uniform bool blended;
     out vec4 rgba;
     const ivec2 directions[8] = ivec2[8](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1),
       ivec2(1,1), ivec2(-1,-1), ivec2(-1,1), ivec2(1,-1));
+    vec3 surfaceColor(ivec2 p, vec4 base) {
+      if (!blended || base.a > .75) return base.rgb;
+      vec4 sum = texelFetch(sums, p, 0);
+      if (sum.a < .01) return base.rgb;
+      // Keep more of the observed color at original point cores.
+      return mix(sum.rgb / sum.a, base.rgb, base.a > .4 ? .43 : .12);
+    }
+    bool closeHole(ivec2 p, ivec2 edge, int axis, out vec3 rgb, out float center) {
+      float limit = min(.004, 5.5 * depthPerPixel);
+      float nearest = 1., farthest = 0.;
+      vec4 brackets[4];
+      vec4 depthsAt;
+      // Test both axis pairs. Keep diagonal reach shorter so rays cannot
+      // all step across the same slot.
+      int radius = int(floor((axis == 0 ? 5.0 : 2.12) * pixelRatio));
+      for (int i = 0; i < 4; i++) {
+        brackets[i] = vec4(0.);
+        for (int stepSize = 1; stepSize <= radius; stepSize++) {
+          ivec2 q = p + directions[i + axis] * stepSize;
+          if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, edge))) return false;
+          vec4 color = texelFetch(colors, q, 0);
+          if (color.a == 0.) continue;
+          // A real, unsupported point can bound a silhouette or a filament.
+          if (color.a > .75) return false;
+          float d = texelFetch(depths, q, 0).r;
+          nearest = min(nearest, d);
+          farthest = max(farthest, d);
+          if (farthest - nearest > limit) return false;
+          brackets[i] = vec4(surfaceColor(q, color), float(stepSize));
+          depthsAt[i] = d;
+          break;
+        }
+        if (brackets[i].a == 0.) return false;
+      }
+      float x = brackets[1].a / (brackets[0].a + brackets[1].a);
+      float y = brackets[3].a / (brackets[2].a + brackets[3].a);
+      float dx = mix(depthsAt[1], depthsAt[0], x);
+      float dy = mix(depthsAt[3], depthsAt[2], y);
+      if (abs(dx - dy) > min(.001, 1.6 * depthPerPixel)) return false;
+      vec3 a = mix(brackets[1].rgb, brackets[0].rgb, x);
+      vec3 b = mix(brackets[3].rgb, brackets[2].rgb, y);
+      vec3 contrast = abs(a - b);
+      if (max(contrast.r, max(contrast.g, contrast.b)) > .30) return false;
+      center = .5 * (dx + dy);
+      // A foreground edge can pass between the four bracket rays.
+      // Do not reconstruct the rear layer immediately alongside it.
+      int stepSize = max(1, int(round(pixelRatio)));
+      for (int i = 0; i < 8; i++) {
+        ivec2 q = clamp(p + directions[i] * stepSize, ivec2(0), edge);
+        if (texelFetch(depths, q, 0).r < center - limit) return false;
+      }
+      rgb = .5 * (a + b);
+      return true;
+    }
     void main() {
       ivec2 p = ivec2(gl_FragCoord.xy);
       ivec2 edge = textureSize(depths, 0) - 1;
       vec4 color = texelFetch(colors, p, 0);
+      vec3 rgb;
+      float center;
       if (color.a == 0.) {
         // The marker occupies only empty pixels around a visible changed sprite.
         if (mark) {
@@ -169,11 +289,15 @@ function createDepthRenderer(onLoss) {
             return;
           }
         }
-        rgba = vec4(0.);
-        return;
+        if (!enhanced || mark || (!closeHole(p, edge, 0, rgb, center) && !closeHole(p, edge, 4, rgb, center))) {
+          rgba = vec4(0.);
+          return;
+        }
+      } else {
+        center = texelFetch(depths, p, 0).r;
+        rgb = surfaceColor(p, color);
       }
-      if (strength == 0.) { rgba = color; return; }
-      float center = texelFetch(depths, p, 0).r;
+      if (strength == 0.) { rgba = vec4(rgb, 1.); return; }
       float response = 0.;
       // Ignore empty neighbors. Depth jumps shade the farther side of an edge.
       for (int band = 0; band < 2; band++) {
@@ -189,19 +313,22 @@ function createDepthRenderer(onLoss) {
         }
         if (support >= 2) response += sum * (band == 0 ? .72 : .46) / float(support);
       }
-      rgba = vec4(color.rgb * max(.49, exp(-strength * 80. * response)), 1.);
+      rgba = vec4(rgb * max(.49, exp(-strength * 80. * response)), 1.);
     }`);
 
   const vao = gl.createVertexArray();
   const vertices = gl.createBuffer();
   gl.bindVertexArray(vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
-  for (const [location, size, offset] of [[0, 3, 0], [1, 3, 12], [2, 2, 24], [3, 4, 32]]) {
+  for (const [location, size, offset] of [[0, 3, 0], [1, 3, 12], [2, 3, 24], [3, 4, 36]]) {
     gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 48, offset);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 52, offset);
   }
   const fbo = gl.createFramebuffer();
   const color = gl.createTexture(), ids = gl.createTexture(), depth = gl.createTexture();
+  const blendFbo = blendProgram && gl.createFramebuffer();
+  // An unbound accumulation sampler is incomplete on some WebGL drivers.
+  const sums = blendProgram ? gl.createTexture() : color;
   const ptsSize = gl.getUniformLocation(pointsProgram, 'size');
   const scaleUniform = gl.getUniformLocation(pointsProgram, 'scale');
   const rightUniform = gl.getUniformLocation(pointsProgram, 'rightward');
@@ -210,21 +337,34 @@ function createDepthRenderer(onLoss) {
   const lightUniform = gl.getUniformLocation(pointsProgram, 'lightDirection');
   const lightingUniform = gl.getUniformLocation(pointsProgram, 'lighting');
   const surfelsUniform = gl.getUniformLocation(pointsProgram, 'surfels');
+  const corePassUniform = gl.getUniformLocation(pointsProgram, 'corePass');
+  const blendSizeUniform = blendProgram && gl.getUniformLocation(blendProgram, 'size');
+  const blendDepthUniform = blendProgram && gl.getUniformLocation(blendProgram, 'depthPerPixel');
+  const blendRatioUniform = blendProgram && gl.getUniformLocation(blendProgram, 'pixelRatio');
+  if (blendProgram) {
+    gl.useProgram(blendProgram);
+    gl.uniform1i(gl.getUniformLocation(blendProgram, 'colors'), 0);
+    gl.uniform1i(gl.getUniformLocation(blendProgram, 'depths'), 1);
+  }
   gl.useProgram(compositeProgram);
-  [color, depth, ids].forEach((texture, unit) => {
+  [color, depth, ids, sums].forEach((texture, unit) => {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.uniform1i(gl.getUniformLocation(compositeProgram, ['colors', 'depths', 'ids'][unit]), unit);
+    if (unit === 3 && blendProgram) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.uniform1i(gl.getUniformLocation(compositeProgram, ['colors', 'depths', 'ids', 'sums'][unit]), unit);
   });
   const strengthUniform = gl.getUniformLocation(compositeProgram, 'strength');
   const ratioUniform = gl.getUniformLocation(compositeProgram, 'pixelRatio');
   const markUniform = gl.getUniformLocation(compositeProgram, 'mark');
+  const depthPerPixelUniform = gl.getUniformLocation(compositeProgram, 'depthPerPixel');
+  const enhancedUniform = gl.getUniformLocation(compositeProgram, 'enhanced');
+  const blendedUniform = gl.getUniformLocation(compositeProgram, 'blended');
   const limit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
   let packed = new Float32Array(0);
   let normalPoints = null, normals;
-  let ready = false;
+  let ready = false, blendWidth = 0, blendHeight = 0;
 
   function resize(width, height) {
     if (ready && layer.width === width && layer.height === height) return;
@@ -246,16 +386,39 @@ function createDepthRenderer(onLoss) {
     ready = true;
   }
 
+  function accumulate(points, size, ratio, depthPerPixel) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, blendFbo);
+    if (blendWidth !== layer.width || blendHeight !== layer.height) {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, layer.width, layer.height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sums, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
+      blendWidth = layer.width;
+      blendHeight = layer.height;
+    }
+    gl.disable(gl.DEPTH_TEST);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(blendProgram);
+    gl.uniform1f(blendSizeUniform, size * ratio);
+    gl.uniform1f(blendDepthUniform, depthPerPixel);
+    gl.uniform1f(blendRatioUniform, ratio);
+    gl.drawArrays(gl.POINTS, 0, points.length);
+    gl.disable(gl.BLEND);
+    return true;
+  }
+
   function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels) {
     if (gl.isContextLost()) throw new Error('WebGL context lost');
     resize(Math.round(width * ratio), Math.round(height * ratio));
-    if (packed.length !== points.length * 12) packed = new Float32Array(points.length * 12);
+    if (packed.length !== points.length * 13) packed = new Float32Array(points.length * 13);
     const needsNormals = lighting || surfels;
     if (needsNormals && normalPoints !== points) {
       normals = cachedSurfaceNormals(points);
       normalPoints = points;
     }
-    let i = 0;
+    let i = 0, expanded = false, enhanced = false;
     for (const [index, point] of points.entries()) {
       packed[i++] = 2 * point.sx / width - 1;
       packed[i++] = 1 - 2 * point.sy / height;
@@ -265,11 +428,17 @@ function createDepthRenderer(onLoss) {
       packed[i++] = point.rgb[2];
       packed[i++] = point.i + 1;
       packed[i++] = point.changed ? 1 : 0;
+      packed[i++] = point.sizeFactor ?? 1;
       const normal = needsNormals ? normals[index] : [0, 0, 0, 0];
       packed[i++] = normal[0];
       packed[i++] = normal[1];
       packed[i++] = normal[2];
-      packed[i++] = normal[3];
+      const core = !needsNormals && point.coreFactor > 0 && point.coreFactor < point.sizeFactor
+        ? point.coreFactor : 0;
+      if (core) expanded = true;
+      const coverage = core || (!needsNormals && point.surfaceSupport ? -1 : 0);
+      if (coverage) enhanced = true;
+      packed[i++] = needsNormals ? normal[3] : coverage;
     }
     gl.viewport(0, 0, layer.width, layer.height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -294,8 +463,20 @@ function createDepthRenderer(onLoss) {
     }
     gl.uniform1i(lightingUniform, lighting);
     gl.uniform1i(surfelsUniform, surfels);
+    gl.uniform1i(corePassUniform, false);
     gl.drawArrays(gl.POINTS, 0, points.length);
+    // At equal depth, an enlarged disk must not steal a neighboring point's
+    // center color or pick ID. Replay the original cores with the same depth
+    // test, leaving nearer surfaces untouched.
+    if (expanded) {
+      gl.uniform1i(corePassUniform, true);
+      gl.drawArrays(gl.POINTS, 0, points.length);
+    }
 
+    const depthPerPixel = .25 / (Math.min(width * .36, height * .60) * view.zoom);
+    const reconstruct = enhanced && view.zoom >= 2 && !mark;
+    const blended = reconstruct && blendProgram
+      ? accumulate(points, size, ratio, depthPerPixel) : false;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindVertexArray(null);
     gl.disable(gl.DEPTH_TEST);
@@ -303,6 +484,9 @@ function createDepthRenderer(onLoss) {
     gl.uniform1f(strengthUniform, strength);
     gl.uniform1f(ratioUniform, ratio);
     gl.uniform1i(markUniform, mark);
+    gl.uniform1f(depthPerPixelUniform, depthPerPixel);
+    gl.uniform1i(enhancedUniform, reconstruct);
+    gl.uniform1i(blendedUniform, blended);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return layer;
   }

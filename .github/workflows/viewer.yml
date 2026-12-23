@@ -37,6 +37,10 @@ jobs:
           node integrations/viewer/check_browser.cjs
           node integrations/viewer/check_large.cjs
           node integrations/viewer/check_edit.cjs
+          node integrations/viewer/check_full_edit.cjs
+          node integrations/viewer/check_lod.cjs
+          LOD_MIB=128 node integrations/viewer/check_lod.cjs
+          node integrations/viewer/check_lod_edges.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_report.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_spatial.cjs
           node integrations/viewer/check_pages.cjs

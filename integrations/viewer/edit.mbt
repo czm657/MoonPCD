@@ -73,7 +73,10 @@ pub fn edit_size(prefix : Bytes) -> Preview {
   try {
     let meta = @pcd.parse_header(prefix).meta
     let size = meta.points * meta.layout.stride
-    let info : Json = { "recordBytes": ToJson::to_json(size) }
+    let info : Json = {
+      "recordBytes": ToJson::to_json(size),
+      "points": ToJson::to_json(meta.points),
+    }
     output(info.stringify(), b"")
   } catch {
     @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) =>
@@ -105,6 +108,69 @@ pub fn edit_records(prefix : Bytes, incoming : Bytes) -> Preview {
     let reordered = cloud.select_fields(names[:])
     let info : Json = { "points": ToJson::to_json(cloud.meta.points) }
     output(info.stringify(), reordered.records().to_owned())
+  } catch {
+    @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) =>
+      edit_error(reason)
+  }
+}
+
+///|
+// ASCII and LZF inputs first pass through the normal, bounded decoder.
+#export_name("edit_binary")
+pub fn edit_binary(data : Bytes) -> Preview {
+  edit_output(() => @pcd.decode(data))
+}
+
+///|
+#export_name("edit_scan_block")
+pub fn edit_scan_block(
+  prefix : Bytes,
+  size : Double,
+  first : Int32,
+  records : Bytes,
+  field : String,
+  component : Int32,
+  lower : Double,
+  upper : Double,
+) -> Preview {
+  try {
+    // The worker has already checked the exact file size with edit_header.
+    let source = @pcd.binary_file(
+      @pcd.parse_stream_header(prefix),
+      size.to_int64(),
+    )
+    let n = records.length() / source.meta.layout.stride
+    let block = source.range(first, n).validate(records[:])
+    let mask = if field.is_empty() {
+      b""
+    } else {
+      block.range_matches(field, lower, upper, component~)
+    }
+    output("{}", mask)
+  } catch {
+    @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) =>
+      edit_error(reason)
+  }
+}
+
+///|
+#export_name("edit_spatial_filter")
+pub fn edit_spatial_filter(
+  data : Bytes,
+  algorithm : String,
+  size : Double,
+  neighbors : Int32,
+) -> Preview {
+  try {
+    let source = @pcd.decode(data)
+    let filtered = match algorithm {
+      "voxel" => source.voxel_downsample(size)
+      "radius" => source.radius_filter(size, neighbors)
+      "statistical" => source.statistical_filter(neighbors, size)
+      _ => raise @pcd.Invalid("未知滤波方法")
+    }
+    let info : Json = { "points": ToJson::to_json(filtered.meta.points) }
+    output(info.stringify(), @pcd.encode(filtered, Binary))
   } catch {
     @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) =>
       edit_error(reason)

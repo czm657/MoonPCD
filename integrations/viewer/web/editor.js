@@ -96,8 +96,12 @@ function createPointEditor() {
   const append = byId('edit-append');
   const dialog = byId('rows-dialog');
   const paste = byId('rows-input');
+  const scope = byId('edit-scope');
+  const filter = byId('filter-dialog');
+  const filterMethod = byId('filter-method');
   let current = null, busy = false;
   let past = [], future = [];
+  let whole = null, runningFull = null;
   const dirty = () => current?.edited && !current.downloadRequested;
   const outputName = () => current.name.replace(/\.pcd$/i, '') + '-edited.pcd';
 
@@ -105,10 +109,21 @@ function createPointEditor() {
     bar.hidden = !current;
     if (!current) return;
     const total = scene.info.points;
-    const n = selected.size;
-    byId('edit-count').textContent = '已选 ' + number.format(n) + ' / ' + number.format(total) + ' 点';
-    byId('edit-delete').disabled = byId('edit-keep').disabled = busy || !n || n === total;
-    byId('edit-invert').disabled = busy || !scene.points.length;
+    const fullScope = scope.value === 'all';
+    const n = whole?.matched ?? (fullScope ? 0 : selected.size);
+    const preview = '预览选中 ' + number.format(selected.size) + ' 点';
+    byId('edit-count').textContent = runningFull ? runningFull.label : whole
+      ? (whole.query.kind === 'box' ? preview + ' · 全量命中 ' : '全量可保留 ') +
+        number.format(n) + ' / ' + number.format(total) + ' 点'
+      : fullScope ? preview + ' · 拖框扫描全文件'
+      : '已选 ' + number.format(selected.size) + ' / ' + number.format(total) + ' 点';
+    byId('edit-delete').disabled = busy || !n || n === total || Boolean(whole && whole.query.kind !== 'box');
+    byId('edit-keep').disabled = busy || !n || n === total;
+    byId('edit-mode').disabled = busy || fullScope;
+    byId('edit-invert').disabled = busy || fullScope || Boolean(whole) || !scene.points.length;
+    scope.disabled = busy;
+    byId('edit-filter').disabled = busy;
+    byId('edit-cancel').hidden = !runningFull;
     byId('edit-undo').disabled = busy || !past.length;
     byId('edit-redo').disabled = busy || !future.length;
     byId('edit-save').disabled = busy || !current.edited;
@@ -117,10 +132,18 @@ function createPointEditor() {
     if (current.message) tips.push(current.message);
     if (dirty()) tips.push('尚未另存。');
     if (current.downloadRequested) tips.push('已请求下载，请确认文件已保存。');
-    if (scene.info.count < total) tips.push('只选取预览中的点。删除会保留未选记录，“只留选中”会舍弃其余所有点。');
-    if (scene.range) tips.push('分段编辑只校验读取的记录。');
+    if (!fullScope && !whole && scene.info.count < total) {
+      tips.push('此模式只选取预览中的点。“只留选中”也会舍弃所有未抽样点。');
+    }
+    if (!fullScope && !whole && scene.range) tips.push('预览编辑只校验读取的记录。');
     if (scene.info.height > 1) tips.push('编辑后点云将展开为一行。');
-    tips.push('框选包含遮挡点。Shift 补选，Alt 减选。追加前请核对坐标系和单位。');
+    if (whole?.query.kind === 'box' && whole.skipped) {
+      tips.push('跳过 ' + number.format(whole.skipped) + ' 个 XYZ 含 NaN 的记录。');
+    }
+    if (whole && !whole.matched) tips.push('没有命中，文件未改动。');
+    if (whole?.matched === total) tips.push('全部命中，保留为无改动，删除会产生空 PCD。');
+    tips.push(fullScope ? '全量框选贯穿遮挡，使用开始拖框时的视图。重新拖框会替换选区。'
+      : '框选包含遮挡点。Shift 补选，Alt 减选。追加前请核对坐标系和单位。');
     byId('edit-note').textContent = tips.join(' ');
   }
 
@@ -147,6 +170,7 @@ function createPointEditor() {
       future = [];
       current = sources.length === 1 ? { name, source, edited: false } : null;
       byId('edit-mode').value = 'replace';
+      scope.value = 'preview';
       paste.value = '';
     }
     refresh();
@@ -160,6 +184,11 @@ function createPointEditor() {
 
   function apply(op, additions = []) {
     if (!current || busy) return;
+    if (op !== 'append' && whole) {
+      applyFull(op);
+      return;
+    }
+    if (op !== 'append' && scope.value === 'all') return;
     const { info, range } = scene;
     if (op !== 'append' && (!selected.size || selected.size >= info.points)) return;
     if (additions.length > 16 || additions.reduce((n, f) => n + f.size, 0) > 128 * MiB) {
@@ -209,7 +238,167 @@ function createPointEditor() {
     }
   }
 
+  function commitFull(file, points) {
+    const next = { source: file, name: current.name, edited: true,
+      message: '已保留 ' + number.format(points) + ' 点，现按保留顺序重新编号。' };
+    openCloud(current.name, [file], -1, Boolean(scene.range?.dense), null, { action: 'full', next });
+  }
+
+  function applyFull(op) {
+    const { matched, file, query } = whole;
+    const keep = op === 'keep';
+    if (!matched || matched === scene.info.points || (!keep && query.kind !== 'box')) return;
+    const points = keep ? matched : scene.info.points - matched;
+    if (!confirm((keep ? '只保留 ' : '删除 ') + number.format(matched) +
+      ' 个原始点？应用后共 ' + number.format(points) + ' 点，可撤销并另存。')) return;
+    if (file) commitFull(file, points);
+    else runFull(query, { matched, points, keep });
+  }
+
+  function runFull(query, output = null) {
+    if (!current || busy) return;
+    if (!output) whole = null;
+    const source = current.source;
+    const file = source instanceof File ? source : new File([embedded(source)], current.name + '.pcd');
+    const helpers = [cameraProjection, inEditBox, selectedBlock, editChunkStore, storeEditChunk, fullFileEdit].join('\n');
+    const workerSource = `const exports = {};
+      ${byId('decoder').textContent}
+      ${helpers}
+      self.onmessage = async ({ data }) => {
+        try {
+          const result = await fullFileEdit(data, exports, (scanned, total) => self.postMessage({ scanned, total }));
+          self.postMessage({ result });
+        } catch (e) { self.postMessage({ error: e.message }); }
+      };`;
+    const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+    pendingName = current.name;
+    byId('notice').hidden = true;
+    const label = output ? '正在生成编辑结果' : '正在扫描原始点';
+    const storage = output ? 'moonpcd-edit-' + crypto.randomUUID() : null;
+    try {
+      const worker = new Worker(url);
+      runningFull = { worker, storage, label: label + '…' };
+      activeWorker = worker;
+      setRangeBusy(true);
+      const finish = ({ result, error }) => {
+        if (activeWorker !== worker) return;
+        worker.terminate();
+        activeWorker = null;
+        runningFull = null;
+        releaseChunks(storage);
+        if (error) { report('未更改点云 · ' + error); return; }
+        setRangeBusy(false);
+        if (output) commitFull(result.file, output.points);
+        else {
+          whole = { query, ...result };
+          refresh();
+        }
+      };
+      worker.onmessage = ({ data }) => {
+        if (activeWorker !== worker) return;
+        if (!data.scanned) { finish(data); return; }
+        runningFull.label = label + ' · ' + number.format(data.scanned) + ' / ' + number.format(data.total);
+        refresh();
+      };
+      worker.onerror = () => finish({ error: '后台处理失败，文件可能超过浏览器可用空间。' });
+      worker.postMessage({ file, query, output, storage, name: outputName() });
+    } catch (e) {
+      runningFull?.worker.terminate();
+      activeWorker = runningFull = null;
+      releaseChunks(storage);
+      report(e.message);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function releaseChunks(storage) {
+    if (!storage) return;
+    try { indexedDB.deleteDatabase(storage); }
+    catch { /* This browser may disallow storage for the local page. */ }
+  }
+
+  function clearFull() {
+    if (runningFull) {
+      runningFull.worker.terminate();
+      if (activeWorker === runningFull.worker) activeWorker = null;
+      releaseChunks(runningFull.storage);
+      runningFull = null;
+      setRangeBusy(false);
+    }
+    whole = null;
+  }
+
+  byId('edit-cancel').onclick = () => {
+    clearFull();
+    report('已取消全量处理，点云未改动。');
+  };
+  scope.onchange = () => {
+    clearFull();
+    selected.clear();
+    if (scope.value === 'all') {
+      if (renderMode.value === 'spark') {
+        renderMode.value = depthRenderer ? 'depth' : 'raw';
+        renderMode.dispatchEvent(new Event('change'));
+      }
+      if (boxButton.getAttribute('aria-pressed') !== 'true') boxButton.click();
+    }
+    showSelection();
+    schedule();
+  };
+  const filterHints = {
+    range: '含上下界，NaN 不命中。小端 binary 按块扫描。',
+    voxel: '每个体素保留原序最前的一点。最多 100 万输入点。',
+    radius: '至少有指定数量的其他点落在半径内（含边界）。最多 20 万输入点。',
+    statistical: '保留平均近邻距离不超过全局均值加指定倍数样本标准差的点。最多 20 万输入点，邻居数 1–64。',
+  };
+  filterMethod.onchange = () => {
+    const method = filterMethod.value;
+    byId('filter-range').hidden = method !== 'range';
+    byId('filter-spatial').hidden = method === 'range';
+    byId('filter-neighbors-label').hidden = method === 'voxel';
+    byId('filter-size-label').textContent = { voxel: '体素边长', radius: '半径',
+      statistical: '标准差倍数' }[method] || '';
+    byId('filter-size').value = method === 'statistical' ? '1' : '0.1';
+    byId('filter-help').textContent = filterHints[method];
+    byId('filter-error').textContent = '';
+  };
+  byId('edit-filter').onclick = () => {
+    byId('filter-field').replaceChildren(...scene.components.map(({ label }, i) => new Option(label, String(i))));
+    filterMethod.onchange();
+    filter.showModal();
+  };
+  byId('filter-cancel').onclick = () => filter.close();
+  byId('filter-form').onsubmit = event => {
+    event.preventDefault();
+    const kind = filterMethod.value;
+    let query;
+    const value = id => byId(id).valueAsNumber;
+    const error = message => { byId('filter-error').textContent = message; };
+    if (kind === 'range') {
+      const { field, component } = scene.components[Number(byId('filter-field').value)];
+      const lower = value('filter-lower'), upper = value('filter-upper');
+      if (!Number.isFinite(lower) || !Number.isFinite(upper) || lower > upper) {
+        return error('请输入有限的上下限，下限不得大于上限。');
+      }
+      query = { kind, field: field.name, component, lower, upper };
+    } else {
+      const size = value('filter-size');
+      const neighbors = kind === 'voxel' ? 0 : value('filter-neighbors');
+      if (!Number.isFinite(size) || (kind === 'statistical' ? size < 0 : size <= 0)) return error('请检查参数范围。');
+      if (kind !== 'voxel' && (!Number.isInteger(neighbors) || neighbors < 1 ||
+        neighbors > (kind === 'statistical' ? 64 : 199999))) return error('请输入方法允许的整数邻居数。');
+      query = { kind, size, neighbors };
+    }
+    filter.close();
+    selected.clear();
+    showSelection();
+    schedule();
+    runFull(query);
+  };
+
   byId('edit-invert').onclick = () => {
+    clearFull();
     selected = new Set(scene.points.filter(p => !selected.has(p.i)).map(p => p.i));
     showSelection();
     schedule();
@@ -258,7 +447,7 @@ function createPointEditor() {
       else if (key === 'y') restore('redo');
       else return;
     } else if (key === 'delete') apply('delete');
-    else if (key === 'escape') { selected.clear(); showSelection(); schedule(); }
+    else if (key === 'escape') { clearFull(); selected.clear(); showSelection(); schedule(); }
     else return;
     event.preventDefault();
   });
@@ -268,7 +457,11 @@ function createPointEditor() {
     event.returnValue = true;
   });
   return {
-    opened, refresh,
+    opened, refresh, clearFull,
+    source() { return current?.source; },
+    fullBox() { return Boolean(current) && scope.value === 'all'; },
+    inputBusy() { return busy; },
+    scanBox(query) { runFull(query); },
     setBusy(value) { busy = value; refresh(); },
     allowOpen(sources) {
       return !current?.edited || (sources.length === 1 && current.source === sources[0]) ||

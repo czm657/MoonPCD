@@ -327,6 +327,45 @@ async function checkValidation(page) {
   assert.ok(await page.locator('#range-controls').isVisible());
 }
 
+async function checkReadOrdering(page) {
+  // Keep one request pending until the ninth starts. Waiting on the entire
+  // first batch would stall here. No timing assumptions about disk speed.
+  await page.evaluate(() => {
+    const original = readBlock;
+    const stats = window.pipeline = { started: 0, active: 0, peak: 0 };
+    let release;
+    const ninth = new Promise(resolve => { release = resolve; });
+    readBlock = async blob => {
+      const n = ++stats.started;
+      stats.peak = Math.max(stats.peak, ++stats.active);
+      if (n === 9) release();
+      const bytes = await original(blob);
+      if (n === 1) await ninth;
+      stats.active--;
+      return bytes;
+    };
+    window.restoreReads = () => { readBlock = original; };
+  });
+  const fixture = await chooseLarge(page, { name: 'large-order.pcd', tiles: 72 });
+  await waitForOverview(page, fixture);
+  await readsWithinBudget(page, 'Out-of-order preview');
+  const result = await page.evaluate(() => {
+    window.restoreReads();
+    for (let i = 0; i < scene.info.count; i++) {
+      const offset = i * scene.info.stride, j = scene.info.indexes[i] % 65536;
+      if (scene.data.getFloat32(offset, true) !== j % 256 ||
+          scene.data.getFloat32(offset + 4, true) !== Math.floor(j / 256) ||
+          scene.data.getFloat32(offset + 8, true) !== (j % 32) / 8 ||
+          scene.data.getUint32(offset + 12, true) !== j % 32) throw Error('Mismatched row ' + i);
+    }
+    return { ...window.pipeline, count: scene.info.count };
+  });
+  assert.equal(result.active, 0);
+  assert.ok(result.peak <= 8 && result.started >= 9);
+  assert.equal(result.count, 30000);
+  console.log('Out-of-order overview: all 30,000 rows and original IDs correct, peak reads', result.peak);
+}
+
 async function checkSmallRecovery(page) {
   await page.locator('#file').setInputFiles({ name: 'recovery.pcd', mimeType: 'text/plain',
     buffer: Buffer.from('VERSION 0.7\nFIELDS x y z ring\nSIZE 4 4 4 4\nTYPE F F F U\n' +
@@ -355,6 +394,7 @@ async function run() {
     await page.locator('#summary').filter({ hasText: '显示 4,972' }).waitFor();
     await checkGiB(page);
     await checkValidation(page);
+    await checkReadOrdering(page);
     await checkSmallRecovery(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, []);

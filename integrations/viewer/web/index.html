@@ -71,9 +71,19 @@
         <div id="notice" role="alert" hidden></div>
         <div class="hint">拖动旋转 <span>·</span> 滚轮缩放 <span>·</span> 点击取点</div>
       </div>
+      <div class="viewer-lod">
+        <label id="lod-label" hidden><input id="lod-enable" type="checkbox"> 随视图加载空间细节</label>
+        <label id="lod-refine-label" hidden title="放大到 2 倍后，按视野补取真实记录，保留原始点号。选点期间暂停更新。"><input id="lod-refine" type="checkbox" checked> 近景补载原始点</label>
+        <label id="lod-coverage-label" hidden title="仅在四周有同层点支撑时放大点的显示范围，不增加原始记录"><input id="lod-coverage" type="checkbox" checked> 增强表面覆盖</label>
+        <output id="lod-status" role="status"></output>
+      </div>
       <section id="edit-bar" aria-label="批量编辑" hidden>
         <div class="edit-tools">
           <strong id="edit-count" role="status"></strong>
+          <select id="edit-scope" aria-label="框选范围">
+            <option value="preview">仅框选预览点</option>
+            <option value="all">框选全部原始点</option>
+          </select>
           <select id="edit-mode" aria-label="选区操作">
             <option value="replace">新选区</option>
             <option value="add">补选 · Shift</option>
@@ -82,6 +92,8 @@
           <button id="edit-invert" title="只反选当前预览中可绘制的点">反选</button>
           <button id="edit-delete" title="删除选中的点 (Delete)" disabled>删除选中</button>
           <button id="edit-keep" disabled>只留选中</button>
+          <button id="edit-filter">滤波</button>
+          <button id="edit-cancel" hidden>取消处理</button>
           <button id="edit-import">追加 PCD</button>
           <input type="file" id="edit-append" accept=".pcd" multiple hidden>
           <button id="edit-paste">粘贴点</button>
@@ -93,6 +105,34 @@
         </div>
         <p id="edit-note"></p>
       </section>
+      <dialog id="filter-dialog">
+        <form id="filter-form" novalidate>
+          <h2>点云滤波</h2>
+          <label>方法
+            <select id="filter-method">
+              <option value="range">字段范围</option>
+              <option value="voxel">体素降采样</option>
+              <option value="radius">半径离群点</option>
+              <option value="statistical">统计离群点</option>
+            </select>
+          </label>
+          <div id="filter-range">
+            <label>字段分量 <select id="filter-field"></select></label>
+            <label>下限 <input id="filter-lower" type="number" step="any" value="0"></label>
+            <label>上限 <input id="filter-upper" type="number" step="any" value="1"></label>
+          </div>
+          <div id="filter-spatial" hidden>
+            <label><span id="filter-size-label"></span> <input id="filter-size" type="number" step="any"></label>
+            <label id="filter-neighbors-label">邻居数（不含自身）<input id="filter-neighbors" type="number" min="1" step="1" value="8"></label>
+          </div>
+          <p id="filter-help"></p>
+          <p id="filter-error" role="alert"></p>
+          <div class="dialog-actions">
+            <button id="filter-cancel" type="button">取消</button>
+            <button type="submit" class="primary">计算保留点</button>
+          </div>
+        </form>
+      </dialog>
     </section>
     <aside aria-label="显示与点记录">
       <form class="panel" id="range-controls" hidden novalidate>
@@ -167,6 +207,8 @@
   <script id="dense-demo-data" type="text/plain"><!-- DENSE_DEMO --></script>
   <script id="sample-data" data-label="<!-- SAMPLE_LABEL -->" type="text/plain"><!-- SAMPLE --></script>
   <script><!-- DEPTH --></script>
+  <script><!-- FULL_EDIT --></script>
+  <script><!-- LOD --></script>
   <script><!-- EDITOR --></script>
   <script><!-- SPATIAL --></script>
   <!-- SPARK -->

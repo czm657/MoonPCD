@@ -11,6 +11,7 @@ const sparkEdl = byId('spark-edl');
 const sparkEdlEnabled = byId('spark-edl-enabled');
 const surfaceLight = byId('surface-light');
 const surfels = byId('surfels');
+const lodCoverage = byId('lod-coverage');
 const colorSide = byId('color-side');
 const markChanges = byId('mark-changes');
 const opensWithDiff = document.body.dataset.entry === 'road-diff';
@@ -56,6 +57,7 @@ if (sparkEdition) {
 
 function updateRendererControls() {
   byId('edl-control').hidden = renderMode.value !== 'depth';
+  byId('lod-coverage-label').hidden = !scene?.lod || renderMode.value !== 'depth';
   byId('spark-edl-control').hidden = renderMode.value !== 'spark';
   if (!sparkUnavailable) sparkStatus.hidden = renderMode.value !== 'spark';
   schedule();
@@ -103,22 +105,22 @@ function readBlock(blob) {
 async function readRanges(file, plan, worker) {
   const { dataOffset, stride, count, ranges } = plan;
   const packed = new Uint8Array(count * stride);
-  let offset = 0;
-  for (let i = 0; i < ranges.length; i += 8) {
-    if (activeWorker !== worker) return null;
-    const blocks = await Promise.all(ranges.slice(i, i + 8).map(async ([first, length]) => {
-      const start = dataOffset + first * stride;
-      const end = start + length * stride;
-      const buffer = await readBlock(file.slice(start, end));
-      if (buffer.byteLength !== end - start) throw new Error('读取的记录不完整，请重新打开文件。');
-      return new Uint8Array(buffer);
-    }));
-    for (const block of blocks) {
-      packed.set(block, offset);
-      offset += block.byteLength;
+  let next = 0, offset = 0;
+  // Reserve output space in range order. A slow read now occupies just
+  // one slot instead of delaying all the other ranges in its batch.
+  async function consume() {
+    while (activeWorker === worker && next < ranges.length) {
+      const [first, length] = ranges[next++];
+      const start = dataOffset + first * stride, size = length * stride;
+      const target = offset;
+      offset += size;
+      const buffer = await readBlock(file.slice(start, start + size));
+      if (buffer.byteLength !== size) throw new Error('读取的记录不完整，请重新打开文件。');
+      packed.set(new Uint8Array(buffer), target);
     }
   }
-  return packed;
+  await Promise.all(Array.from({ length: Math.min(8, ranges.length) }, consume));
+  return activeWorker === worker ? packed : null;
 }
 
 function decode(inputs, range, sources, transaction) {
@@ -177,8 +179,9 @@ function decode(inputs, range, sources, transaction) {
         }
         if (data.info.error) throw new Error(data.info.error);
         if (range?.review) verifyDetail(range.review, range.focus, data);
-        loadScene(data, range);
+        loadScene(data, range, Boolean(transaction));
         editor.opened(pendingName, sources, transaction);
+        lod.opened();
         if (request === 1 && opensWithDiff) inspectChange();
       } catch (error) {
         if (activeWorker !== worker) return;
@@ -211,6 +214,8 @@ function setRangeBusy(busy) {
 
 async function openCloud(name, sources, focus = -1, dense = false, review = null, transaction = null) {
   if (!transaction && !editor.allowOpen(sources)) return;
+  lod.stop();
+  editor.clearFull();
   const id = ++request;
   activeWorker?.terminate();
   activeWorker = null;
@@ -300,6 +305,10 @@ function originalColor(fields) {
   return null;
 }
 
+function byteAmount(n) {
+  return n >= 1024 * MiB ? `${(n / (1024 * MiB)).toFixed(2)} GiB` : `${(n / MiB).toFixed(2)} MiB`;
+}
+
 function showRange(range, bytes) {
   spatialReview.resetControls();
   byId('dense-label').hidden = Boolean(range?.spatial);
@@ -326,7 +335,6 @@ function showRange(range, bytes) {
   pointNumber.value = local ? String(focus + 1) : '';
   const span = local ? `第 ${number.format(info.indexes[0] + 1)}–${number.format(info.indexes.at(-1) + 1)} 点`
     : `跨 ${info.ranges.length} 段抽样`;
-  const amount = n => n >= 1024 * MiB ? `${(n / (1024 * MiB)).toFixed(2)} GiB` : `${(n / MiB).toFixed(2)} MiB`;
   const read = Math.min(headerBytes, file.size) + bytes;
   if (review) {
     const { details, index, before } = review;
@@ -343,19 +351,19 @@ function showRange(range, bytes) {
       const { cached, visited, blocks, headerBytes, scanBytes, gatherBytes, ms } = range.spatial;
       byId('range-status').textContent = `最近 ${number.format(info.count)} 点（含定位点） · ${(ms / 1000).toFixed(2)} 秒\n` +
         `${cached ? '复用索引' : '建立索引'} · 读取 ${visited} / ${blocks} 块\n` +
-        `本次合计读取 ${amount(headerBytes + scanBytes + gatherBytes)}\n仅比较邻域内记录，未全量比对两份文件。`;
+        `本次合计读取 ${byteAmount(headerBytes + scanBytes + gatherBytes)}\n仅比较邻域内记录，未全量比对两份文件。`;
       return;
     }
     const totalRead = read + Math.min(headerBytes, before.size) + bytes;
-    byId('range-status').textContent = `${span}\n两份合计读取 ${amount(totalRead)} / ${amount(file.size + before.size)}\n` +
+    byId('range-status').textContent = `${span}\n两份合计读取 ${byteAmount(totalRead)} / ${byteAmount(file.size + before.size)}\n` +
       '仅比较点序相邻的记录。未核验整文件身份和其余点。';
     return;
   }
-  byId('range-status').textContent = `${span}\n读取 ${amount(read)} / ${amount(file.size)}\n` +
+  byId('range-status').textContent = `${span}\n读取 ${byteAmount(read)} / ${byteAmount(file.size)}\n` +
     '仅校验文件头、文件长度与本次预览记录。' + (scene.points.length ? '' : '本次没有可绘制的坐标，可按点号查看原始记录。');
 }
 
-function loadScene({ info, bytes, before, flags }, range) {
+function loadScene({ info, bytes, before, flags }, range, edited = false) {
   const previousField = range && scene?.range?.file === range.file ? fields.value : null;
   const previousView = previousField !== null && scene.range.focus === range.focus ? view : null;
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -379,12 +387,13 @@ function loadScene({ info, bytes, before, flags }, range) {
     }
     points.push({ i, coord, changed, fallback, shade: '', sx: 0, sy: 0, depth: 0 });
   }
-  if (!points.length && !range && info.compared === undefined) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
-  let box = [];
+  if (!points.length && !range && !edited && info.compared === undefined) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
+  let box = [], normal = null;
   if (points.length) {
     magnitude ||= 1;
     const center = min.map((value, axis) => (value / magnitude + max[axis] / magnitude) / 2);
     const span = Math.max(...min.map((value, axis) => max[axis] / magnitude - value / magnitude)) || 1;
+    normal = { magnitude, center, span };
     const normalize = (value, axis) => (value / magnitude - center[axis]) / span * 2;
     for (const point of points) {
       point.coord = point.coord.map(normalize);
@@ -400,7 +409,7 @@ function loadScene({ info, bytes, before, flags }, range) {
   const beforeRGB = info.compared ? originalColor(info.beforeFields) : null;
   sparkRenderer?.clear();
   gesture = null;
-  scene = { info, data, beforeData, flags, points, box, summary, rgb, beforeRGB, range, components: [] };
+  scene = { info, data, beforeData, flags, points, box, normal, summary, rgb, beforeRGB, range, components: [] };
   if (range?.review) {
     const anchor = points.find(p => info.indexes[p.i] === range.focus);
     byId('near-label').hidden = !anchor || points.length <= nearCount;
@@ -588,17 +597,8 @@ function schedule() {
 }
 
 function projection(width, height) {
-  const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
-  const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-  const scale = Math.min(width * .36, height * .60) * view.zoom;
-  return ([x, y, z], out = {}) => {
-    const cross = x * sy + y * cy;
-    out.depth = cross * cp + z * sp;
-    const factor = scale / (1 - out.depth * .22);
-    out.sx = width / 2 + (x * cy - y * sy) * factor;
-    out.sy = height * .48 + (cross * sp - z * cp) * factor;
-    return out;
-  };
+  const project = cameraProjection(width, height, view);
+  return ([x, y, z], out = {}) => project(x, y, z, out);
 }
 
 function drawGrid(project, box) {
@@ -644,8 +644,8 @@ function drawAxes() {
   }
 }
 
-function drawCanvasPoints(size) {
-  const ordered = [...scene.points].sort((a, b) => a.depth - b.depth || a.i - b.i);
+function drawCanvasPoints(size, points = scene.points) {
+  const ordered = [...points].sort((a, b) => a.depth - b.depth || a.i - b.i);
   scene.canvasOrder = ordered;
   if (markChanges.checked && scene.info.changedPoints > 0) {
     context.strokeStyle = changeColor;
@@ -656,7 +656,7 @@ function drawCanvasPoints(size) {
     }
   }
   for (const point of ordered) {
-    const diameter = size * (1 + point.depth * .17);
+    const diameter = size * (1 + point.depth * .17) * (point.sizeFactor ?? 1);
     context.fillStyle = point.shade;
     context.fillRect(point.sx - diameter / 2, point.sy - diameter / 2, diameter, diameter);
   }
@@ -664,6 +664,7 @@ function drawCanvasPoints(size) {
 
 function draw() {
   frame = 0;
+  lod.consider();
   const { clientWidth: width, clientHeight: height } = canvas;
   const dpr = Math.min(devicePixelRatio || 1, 2);
   if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
@@ -676,6 +677,15 @@ function draw() {
   const project = projection(width, height);
   drawGrid(project, scene.box);
   const size = Number(pointSize.value);
+  let drawPoints = scene.points;
+  if (scene.lod && !selected.size && boxButton.getAttribute('aria-pressed') !== 'true') {
+    const camera = scene.lod.camera;
+    const moving = view.yaw !== camera.yaw || view.pitch !== camera.pitch || view.zoom !== camera.zoom;
+    if (moving && drawPoints.length > 18000) {
+      const step = Math.ceil(drawPoints.length / 18000);
+      drawPoints = drawPoints.filter((_, i) => i % step === 0);
+    }
+  }
   let sparkLayer;
   if (renderMode.value === 'spark') {
     try {
@@ -691,18 +701,23 @@ function draw() {
     }
   }
   if (renderMode.value !== 'spark' || !sparkLayer || selected.size || gesture?.box) {
-    for (const point of scene.points) project(point.coord, point);
+    for (const point of drawPoints) project(point.coord, point);
+  }
+  if (scene.lod) {
+    const enhance = lodCoverage.checked && renderMode.value === 'depth' && drawPoints === scene.points;
+    sizeLodPoints(drawPoints, width, height, size, view.zoom, enhance);
   }
   if ((renderMode.value === 'depth' || (renderMode.value === 'spark' && !sparkLayer)) && depthRenderer) {
     try {
-      const layer = depthRenderer.draw(scene.points, width, height, dpr, size, Number(edl.value),
-        markChanges.checked && scene.info.changedPoints > 0, view, surfaceLight.checked, surfels.checked);
+      const layer = depthRenderer.draw(drawPoints, width, height, dpr, size, Number(edl.value),
+        markChanges.checked && scene.info.changedPoints > 0, view,
+        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked);
       context.drawImage(layer, 0, 0, width, height);
     } catch {
       canvasFallback();
     }
   }
-  if (renderMode.value === 'raw') drawCanvasPoints(size);
+  if (renderMode.value === 'raw') drawCanvasPoints(size, drawPoints);
   if (selected.size) {
     context.save();
     context.strokeStyle = '#edf9a8';
@@ -827,7 +842,7 @@ function pickPoint(x, y) {
   let best = 8 ** 2;
   for (const p of scene.canvasOrder) {
     const dx = Math.abs(p.sx - x), dy = Math.abs(p.sy - y);
-    const half = size * (1 + p.depth * .17) / 2;
+    const half = size * (1 + p.depth * .17) * (p.sizeFactor ?? 1) / 2;
     if (dx <= half && dy <= half) {
       closest = p;
       best = 0;
@@ -859,6 +874,7 @@ function inspectChange() {
 
 function select(x, y, box, mode) {
   if (!scene) return;
+  editor.clearFull();
   syncFrame();
   if (mode === 'replace') selected.clear();
   const mark = i => mode === 'remove' ? selected.delete(i) : selected.add(i);
@@ -878,7 +894,28 @@ function select(x, y, box, mode) {
   schedule();
 }
 
+function selectFullBox(x, y, gesture) {
+  const box = gesture.full;
+  if (canvas.clientWidth !== box.width || canvas.clientHeight !== box.height ||
+      renderMode.value === 'spark') {
+    report('框选时视口或渲染方式有变化，请重新拖框。');
+    return;
+  }
+  Object.assign(box, { kind: 'box',
+    left: Math.min(x, gesture.startX), right: Math.max(x, gesture.startX),
+    top: Math.min(y, gesture.startY), bottom: Math.max(y, gesture.startY) });
+  const project = cameraProjection(box.width, box.height, box.view);
+  const pixel = {};
+  selected.clear();
+  for (const point of scene.points) {
+    if (inEditBox(project(...point.coord, pixel), box)) selected.add(point.i);
+  }
+  showSelection();
+  editor.scanBox(box);
+}
+
 function reset() {
+  editor.clearFull();
   view = { ...initialView };
   if (scene?.range && canvas.clientWidth && canvas.clientHeight) {
     // Leave room for the selected point even on tilted, nearly planar clouds.
@@ -910,11 +947,15 @@ boxButton.addEventListener('click', () => {
   canvas.classList.toggle('box', active);
 });
 canvas.addEventListener('pointerdown', event => {
-  if (gesture || event.button !== 0) return;
+  if (gesture || event.button !== 0 || editor.inputBusy()) return;
   const { offsetX: x, offsetY: y } = event;
   gesture = { id: event.pointerId, x, y, startX: x, startY: y, moved: false,
     mode: event.altKey ? 'remove' : event.shiftKey ? 'add' : byId('edit-mode').value,
     box: boxButton.getAttribute('aria-pressed') === 'true' };
+  if (gesture.box && editor.fullBox() && scene?.normal) {
+    gesture.full = { view: { ...view }, width: canvas.clientWidth, height: canvas.clientHeight,
+      normal: scene.normal };
+  }
   canvas.setPointerCapture(event.pointerId);
 });
 canvas.addEventListener('pointermove', event => {
@@ -932,16 +973,20 @@ canvas.addEventListener('pointerup', event => {
   if (gesture?.id !== event.pointerId) return;
   const last = gesture;
   gesture = null;
-  if (!last.moved || last.box) select(event.offsetX, event.offsetY, last.moved ? last : null, last.mode);
+  if (last.moved && last.box && editor.fullBox()) {
+    if (last.full) selectFullBox(event.offsetX, event.offsetY, last);
+  } else if (!last.moved || last.box) select(event.offsetX, event.offsetY, last.moved ? last : null, last.mode);
   schedule();
 });
 canvas.addEventListener('lostpointercapture', () => { gesture = null; schedule(); });
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
+  if (gesture?.full) return;
   const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
   zoom(Math.exp(-event.deltaY * multiplier * .0015));
 }, { passive: false });
 canvas.addEventListener('keydown', event => {
+  if (gesture?.full) return;
   switch (event.key) {
     case 'ArrowLeft': view.yaw -= .12; break;
     case 'ArrowRight': view.yaw += .12; break;
@@ -956,14 +1001,17 @@ canvas.addEventListener('keydown', event => {
 });
 
 byId('reset').addEventListener('click', reset);
-byId('clear').addEventListener('click', () => { selected.clear(); showSelection(); schedule(); });
+byId('clear').addEventListener('click', () => { editor.clearFull(); selected.clear(); showSelection(); schedule(); });
 fields.addEventListener('change', recolor);
 colorSide.addEventListener('change', recolor);
 markChanges.addEventListener('change', () => {
   if (scene) showDiff(scene.info, scene.points);
   schedule();
 });
-renderMode.addEventListener('change', updateRendererControls);
+renderMode.addEventListener('change', () => {
+  if (renderMode.value === 'spark') lod.stop();
+  updateRendererControls();
+});
 edl.addEventListener('input', () => {
   byId('edl-value').value = Number(edl.value).toFixed(1);
   schedule();
@@ -978,6 +1026,7 @@ sparkEdl.addEventListener('input', () => {
 });
 surfaceLight.addEventListener('change', schedule);
 surfels.addEventListener('change', schedule);
+lodCoverage.addEventListener('change', schedule);
 pointSize.addEventListener('input', () => {
   if (scene?.range?.dense) detailSize = pointSize.value;
   else regularSize = pointSize.value;
@@ -1187,6 +1236,7 @@ try {
 }
 if (!depthRenderer) canvasFallback();
 const editor = createPointEditor();
+const lod = createLodViewer();
 const spatialReview = createSpatialReview();
 new ResizeObserver(schedule).observe(canvas);
 if (opensWithDiff) demoDiff();

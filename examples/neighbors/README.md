@@ -4,7 +4,7 @@
 
 ## 运行示例
 
-在仓库或本地候选包解压目录的根目录运行。示例有自己的 `moon.mod`，`moon.work` 通过相对路径使用当前的 MoonPCD 源码。运行只需 MoonBit Native，示例读取文件用的是标准库。
+在仓库或本地候选包解压目录的根目录运行。示例的 `moon.mod` 依赖 MoonPCD 0.2.0，`moon.work` 通过相对路径使用本地候选源码。运行只需 MoonBit Native，示例读取文件用的是标准库。单独复制示例时请一并配置本地工作区，[接入说明](../../README.mbt.md#add-to-a-moonbit-project)列出了布局。Mooncakes 上的 0.1.0 没有该示例所用的分段读取和跨块近邻接口。
 
 ```sh
 moon -C examples/neighbors build . --target native --release

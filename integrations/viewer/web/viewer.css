@@ -70,6 +70,10 @@ canvas:active { cursor: grabbing; }
 canvas.box { cursor: crosshair; }
 .hint { position: absolute; bottom: 13px; right: 13px; border: 1px solid #334049; border-radius: 5px; padding: 4px 8px; background: #10181ce8; pointer-events: none; }
 .hint span { margin: 0 3px; }
+.viewer-lod { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.viewer-lod:has(label:not([hidden])) { padding: 8px 15px; border-top: 1px solid var(--line); }
+.viewer-lod label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); }
+#lod-status { font-size: 12px; color: var(--muted); }
 #edit-bar { border-top: 1px solid var(--line); padding: 12px 15px; }
 .edit-tools, .edit-history { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .edit-history { margin-left: auto; }

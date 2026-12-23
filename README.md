@@ -7,9 +7,14 @@ conversion, or extract fields such as ring numbers, timestamps and descriptors.
 用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
 核心库只依赖 MoonBit 标准库，运行时无需 PCL、GPU 或传感器。
 
-**Version `0.1.0` is on Mooncakes.** The CLI is verified on Linux x86-64
-Native, including WSL2. The core API is also verified in a JavaScript
-consumer and the browser viewer. [Mooncakes package](https://mooncakes.io/docs/czm657/moonpcd)
+**Local candidate `0.2.0`.** Use the [local workspace instructions](README.mbt.md#add-to-a-moonbit-project)
+for binary ranges, point edits, filters, nearest neighbors and spatial levels
+of detail. [Mooncakes](https://mooncakes.io/docs/czm657/moonpcd) carries
+the earlier `0.1.0` release. The CLI targets Linux x86-64 Native, including
+WSL2. The library examples also run in a JavaScript consumer.
+
+本地候选版为 `0.2.0`。新接口请通过本地工作区接入。Mooncakes 上的 `0.1.0`
+和当前在线演示仍对应较早的版本。
 
 [中文快速上手](docs/quickstart.zh-CN.md) · [Library API and install guide](README.mbt.md) · [CLI](#build-test-and-run-the-cli)
 
@@ -47,6 +52,10 @@ the local viewer reads a sampled overview. Enter a one-based point number
 to inspect a contiguous window of records, including the selected point.
 Only the header, file length and previewed records are checked. Use the CLI
 for full validation or comparison of large files.
+Enable **随视图加载空间细节** for a single cloud to build an in-memory spatial
+index in a separate worker. Turning or zooming refines the visible part of the
+view from stored original records. The initial scan, memory budgets, and
+editing behavior are described in the [LOD viewer guide](integrations/viewer/README.md#空间细节-lod).
 To review a `diff-dir --jsonl` report, choose **比较 PCD** in the locally
 built viewer and supply both binary files and the report. Selecting a
 component verifies both values at the original point number. The viewer
@@ -56,8 +65,10 @@ reading more data. To find neighbors outside the window, choose
 retains the winning records and fetches their counterparts from the before-file. The viewer
 compares only those records. Subsequent searches on the same open file
 can skip distant blocks using in-memory bounds.
-The [online demo](https://czm657.github.io/MoonPCD/) opens directly on the synthetic
-road diff, with before/after values visible. [Viewer build and preview](https://github.com/czm657/MoonPCD/tree/main/integrations/viewer)
+The [online demo](https://czm657.github.io/MoonPCD/) shows the earlier
+synthetic road diff. Build this candidate locally for report navigation,
+point editing, filtering and spatial detail. The viewer is included in the
+full source tree and excluded from the library ZIP.
 
 ## Batch point edits
 
@@ -65,9 +76,13 @@ Open a single cloud in the locally built viewer. Click or box-select points,
 use Shift to add to the selection or Alt to subtract, then remove or keep
 the selection. Import compatible PCD files or paste complete rows to append
 points. Undo and redo are available before exporting a new binary PCD.
-Box selection includes occluded points in the preview. With sampling,
-only previewed points can be selected. Removing them leaves the other
-records intact. Keeping only the selection discards all other records.
+The local viewer offers preview selection and **框选全部原始点**. The latter
+freezes the camera and viewport at the start of the drag, scans all source
+records, and reports preview and full counts before confirmation. It includes
+occluded records projected inside the rectangle. **滤波** offers component
+ranges, voxel downsampling, and radius and statistical outlier removal.
+See the [viewer editing and filtering guide](integrations/viewer/README.md#框选和滤波)
+for limits and validation.
 
 For library users, `cloud.filter_points([2, 0, 2][:])` drops original
 zero-based points 0 and 2 once each. Add `keep=true` to retain those points
@@ -92,10 +107,19 @@ and extra bytes. The core module has no MoonLAS dependency.
 ## Try the library
 
 Run `python3 tools/check_package.py` with MoonBit, Python and Node.js installed
-to audit the local ZIP and run the API example in a clean Native and JS consumer.
+to audit the local library ZIP and run the API examples in a clean Native and
+JS consumer. The [filter](README.mbt.md#point-filters) and
+[spatial index](README.mbt.md#spatial-levels-of-detail) tests check the
+selected records against the original bytes.
 The script also runs the CLI and centroid examples, then copies the standalone
 neighbors application out of the extracted package and tests it as a sibling module.
-This works offline with the tools installed.
+This works offline with the tools installed. For a trusted full source ZIP
+produced by the viewer's `check_source.py`, use
+`python3 tools/check_package.py --source-zip path/to/source.zip`. This builds
+the library in a temporary workspace outside the checkout, avoiding parent
+Git ignore rules when the snapshot is stored under `_build/`. Add
+`--save-package _build/czm657-moonpcd-0.2.0.zip` to keep the verified
+library ZIP. The destination directory must exist and the file must be new.
 
 The [centroid example](examples/centroid/main.mbt) is a separate package that
 imports the [public interface](pkg.generated.mbti). It reads a mixed cloud,
@@ -385,8 +409,8 @@ Checking one range leaves the rest of the payload unverified.
 
 The [Native neighbors example](examples/neighbors/README.md) is a separate
 MoonBit module. It reads file ranges with the standard library and passes
-them to MoonPCD's public API. Its `moon.work` resolves the current local
-sources even though the manifest version is still 0.1.0.
+them to MoonPCD's public API. Its `moon.work` resolves the `0.2.0`
+dependency to the current local sources.
 
 ```sh
 moon -C examples/neighbors build . --target native --release
