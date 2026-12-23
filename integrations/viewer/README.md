@@ -8,6 +8,31 @@ python3 integrations/viewer/build.py
 
 用浏览器打开生成的 `_build/moonpcd-viewer.html`。它是独立 HTML，可复制到另一台机器离线打开。初始场景包含 4,972 个合成道路回波。**设备近景**载入 17,637 点的合成泵组，包含圆筒、凸缘、细栏杆和彼此遮挡的部件。
 
+## 在空目录复现查看器与差异报告
+
+在 Git 工程根目录执行。需要 Python 3.10+、MoonBit Native 和 JS 工具链、C 编译器及 Node。命令读取本地工作树中的实际内容，生成完整源码 ZIP，打印 SHA-256，再解压到全新的 `src` 下构建。该 ZIP 包含集成工程。Mooncakes 库包的验证另用 `python3 tools/check_package.py`。
+
+```sh
+python3 -B integrations/viewer/test_source.py
+python3 -B integrations/viewer/check_source.py _build/review
+```
+
+默认每份合成点云的数据区为 1 MiB。要覆盖磁盘大文件，给第二条命令加 `--mib 1024`，预留至少 3 GiB。目标目录必须尚不存在。脚本拒绝遗漏新增文件。如有未跟踪的源码，请先用 `git ls-files --others --exclude-standard` 逐项核查，将确认可打包的新增源码路径逐行写入仓库外的 UTF-8 文件，再加 `--extra-list /path/to/reviewed.txt`。清单必须与未跟踪且未忽略的路径完全相符。不要列入本地数据、密钥或构建目录。制作前也应检查已跟踪文件的本地改动。
+
+脚本检查 JS 测试、构建离线版和 Pages 预览、生成压缩样例，用原生 CLI 严格比较两份合成地形，核对报告中首、中、尾三个点的点号及强度前后值。浏览器回归另运行以下命令。预先安装 Chrome 和 playwright-core 1.57.0，`NODE_PATH` 指向其所在的 node_modules 绝对路径。
+
+```sh
+cd _build/review/src
+export CHROME_BIN="$(command -v google-chrome)"
+export VIEWER_COMPRESSED="$PWD/_build/viewer-check-compressed.pcd"
+export VIEWER_REPORT_DIR="$PWD/_build/report-demo"
+for test in browser large edit report spatial pages; do
+  node "integrations/viewer/check_$test.cjs" || exit 1
+done
+```
+
+也可直接打开 `src/_build/moonpcd-viewer.html`，在比较界面选取同目录 `report-demo` 下的 `before/terrain.pcd`、`after/terrain.pcd` 和 `diff.jsonl`。概览与跳转只读局部记录。报告来自两份文件的完整比较，全文件近邻首次查询会扫描转换后的整份点云。
+
 ## 本机预览 Pages 候选
 
 ```sh
@@ -23,6 +48,36 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory _build/pages-preview
 - **拖动**旋转，**滚轮**缩放。画布获得焦点时也可用方向键和 `+` / `-`。
 - **着色字段**可选 `intensity`、`velocity` 等任意数值字段或单个分量。范围取可见预览记录中的有限值，跨零的速度使用以零为中心的对称范围。
 - **点击**查看原文件点号及字段值，保留整数、浮点和多分量显示。开启**框选**再拖动矩形可高亮该屏幕区域内的预览点。
+
+## 批量删点和加点
+
+打开一份点云，编辑栏在画布下方。比较两份文件时只读。可直接在**合成道路**上练习。
+
+1. 打开**框选**，拖出矩形。按住 Shift 补选，按住 Alt 减选，或使用下拉菜单。关闭框选后可旋转视角继续选。**反选**针对当前能绘制的预览点，Esc 清空选择。框选按屏幕投影计算，包含后方被遮挡的点。
+2. 确认已选数量后点**删除选中**，或按 Delete。需要把选区单独导出时点**只留选中**。两者都保留入选记录的原有相对顺序，删点后从 1 重新编号。禁止生成空点云。Ctrl+Z 撤销，Ctrl+Shift+Z 或 Ctrl+Y 重做，最多保留十步。
+3. **追加 PCD** 一次可选最多 16 份文件。输入文件总大小和解码后的新增记录总大小分别限 128 MiB。程序先读各文件头估算整批大小，超限请分批追加。单份解码后最多 64 MiB，普通整文件模式的合并结果也受 64 MiB 限制。上述数字只限制数据量，浏览器处理时还需要临时内存。文件按选择器返回的顺序追加，字段顺序可以不同，名称、类型、分量数须一致。一份出错就撤回整批。请先统一坐标系、单位和时间基准。工具不自动配准、去重或推测缺失属性。
+4. **粘贴点**按对话框里的列序填写，每行一个点。支持空格、制表符或逗号分隔，多分量字段展开。合成道路样例可粘贴下面两行，分别表示 x、y、z、强度、速度和轨迹编号。
+
+```text
+2.0 2.0 0.0 0.8 -7 4
+2.5 2.0 0.0 0.8 -7 4
+```
+
+点**另存为 PCD**下载新的 `*-edited.pcd`。输出采用小端 binary，沿用主文件字段、视点及完整记录，点数改变后展开为单行。原文件不会被改写。下载是否完成请以浏览器为准。
+
+**抽样限制。** 删除只影响选中的点号，未显示的点原样保留。同一屏幕区域里还可能有未抽到的点。**只留选中**会舍弃全部未选记录，包括未显示的点。大文件分段模式按点号合并连续区间，用文件切片拼接输出，一次最多保留 16,384 段。未读取的记录没有做完整性校验，导出后可用 `moonpcd check` 全量检查。
+
+操作参考了 [CloudCompare 的交互分割](https://cloudcompare.org/doc/wiki/index.php?title=Interactive_Segmentation_Tool)和[点云合并](https://cloudcompare.org/doc/wiki/index.php?title=Merge)、[MeshLab 的删除选中顶点](https://pymeshlab.readthedocs.io/en/latest/filter_list.html#meshing-remove-selected-vertices)以及 [Open3D 按索引保留和反选](https://open3d.org/docs/release/tutorial/geometry/pointcloud_outlier_removal.html)。快捷键为本查看器的设计。
+
+## 查看大文件中的指定点
+
+用**打开 PCD** 选择一个小端 `DATA binary` 文件。数据区超过 64 MiB 时，查看器自动切换到**分块概览**。例如命令行报告第 67,108,864 点发生变化，在原文件的**当前文件点号**输入 `67108864`，按回车或点击**定位**。右侧显示这个点的完整字段，画面显示文件中点序相邻的一段记录。点击**返回概览**可重新查看全局抽样。点序相邻的记录在空间中可能相距很远。
+
+浏览器先读前 64 KiB。MoonBit 按字段布局计算记录大小，核对文件长度，再将点序分成最多 256 段，每段选取一个连续区间，覆盖首尾点。浏览器用 `File.slice` 读取区间。定位时只取包含目标点的一个连续区间。标准版和 Spark 版在分块模式下均限制为每次 8 MiB 点记录，另加文件头探测。
+
+**高清预览**适合地形等连续表面。默认快速模式最多取 30,000 点，勾选后最多取 240,000 个原始点，点大小初值从 2.4 调到 3.8。两档分别记住点大小。点选定位时，高清模式也会扩大连续读取范围。加密后首次绘制需要更多内存和时间，窄缝可能显得更细。检查稀疏回波或轮廓时可切回快速模式，或在显示设置中调小点径。该模式不修改原文件，也不生成新点。
+
+**概览只校验文件头、文件长度及被抽到的记录。** 未抽到的错误值可能在定位时才被发现。预览中 XYZ 含 NaN 的记录不参与绘制，仍可按原始点号查值。需要逐点校验或比较大文件时，请运行命令行 `check` 或 `diff`。查看器不会读取本地文件以外的关联数据。
 
 ## 看轮廓与遮挡
 
@@ -47,7 +102,7 @@ python3 integrations/viewer/build.py --spark
 
 勾选 **Spark 深度轮廓** 可开启 EDL。额外的深度通道沿用颜色通道的高斯与相机，以通过透明度阈值的前层深度作轮廓增强。两边都有有效深度的像素才参与比较。它能强调墙体与门洞的相对深度边界，透明混合仍可能软化细边，稀疏区和被遮挡表面也可能残留透底。原始点、EDL 和高斯沿用同一个透视相机。Spark 模式的点选读取深度点 ID 缓冲，返回可见原始点及字段值。框选使用原始坐标投影。
 
-Spark 版的单文件预览上限是 600,000 点与 32 MiB 样本记录。首次构建大点云的邻域和排序会增加等待时间。选择标量着色或比较文件时使用深度点或 Canvas，比较上限仍为 30,000 点与 8 MiB。Spark 无法初始化时回退到可用的点渲染。
+Spark 版的整文件单独预览上限是 600,000 点与 32 MiB 样本记录。首次构建大点云的邻域和排序会增加等待时间。选择标量着色或比较文件时使用深度点或 Canvas，整文件比较最多显示 30,000 点。报告定位支持下文的高清局部比较。Spark 无法初始化时回退到可用的点渲染。
 
 ### 复现实扫样例
 
@@ -97,13 +152,43 @@ python3 integrations/viewer/build.py --spark --sample _build/spark-round2/Waldec
 
 **着色数据**可在变更前后切换，两端共用色标，坐标保持在变更后位置。粉色描边在可见变化点的外缘，保留内部的字段颜色。点击后面板按分量显示前后值，下面保留变更后文件的字段记录。变更后坐标无效时尝试使用变更前坐标。两侧都无有效坐标的点仍计入差异统计。
 
+## 从命令行报告复查原始点
+
+下面的命令在新目录生成两份同名地形点云，每份数据区为 1 MiB。运行前请先按本文开头的步骤构建查看器。如要实测 1 GiB 文件，在生成命令末尾加 `--mib 1024`，另选一个新目录，并预留超过 2 GiB 的磁盘空间。
+
+```sh
+set -eu
+dir=_build/terrain-review
+python3 integrations/viewer/make_report_demo.py "$dir"
+moon build cmd/moonpcd --target native
+code=0
+_build/native/debug/build/cmd/moonpcd/moonpcd.exe diff-dir \
+  "$dir/before" "$dir/after" --jsonl > "$dir/diff.jsonl" || code=$?
+test "$code" = 4
+```
+
+1. 返回码 4 表示发现差异。打开查看器，点 **比较 PCD**，依次选 `before/terrain.pcd`、`after/terrain.pcd` 和 `diff.jsonl`。选择第二条，点 **核对并定位**。默认样例会选中第 32,769 点，1 GiB 样例对应第 33,554,433 点，`intensity` 均从 20.25 变为 21.5。
+2. 右侧可切换同一路径下的其他报告明细。查看器分别探测两份文件的前 64 KiB，再按相同点序读取连续区间。每份最多读 8 MiB 记录，快速档最多 30,000 点，高清档最多 240,000 点。差异数量只统计当前区间。手动输入报告外的点号时，界面会注明“手动定位”。
+3. 如果连续点号跨过远处的地块，勾选 **聚焦定位点**。查看器从已读区间的可绘制点中，按三维直线距离选最近的 8,192 个点，包含定位点。使用变更后坐标，变化点坐标无效时沿用变更前坐标。距离相同按原点序取舍。聚焦无需重读文件，区间外可能还有更近的点。可切到高清档扩大读取范围。
+4. 要查看点号相隔很远、实际位置却相邻的点，点 **查找全文件近邻**。中心点号见按钮旁的提示。想换中心，先输入新点号并定位，或切换报告明细。可随时取消搜索，完成后点 **返回点序区间** 恢复原来的范围。
+
+**全文件近邻的范围**　查看器只按变更后的 XYZ 计算三维直线距离，取最多 8,192 个点（含中心点，每份选出的记录不超过 8 MiB）。重合点优先保留中心点，其余同距离点按较小点号取舍。遇到 XYZ 中含 NaN 的点就跳过，中心点坐标无效则停止。两份文件按原点号取回这些记录，保持原点序。若两份文件的点序变了，需先在外部对齐。差异数只覆盖本次取回的点。
+
+**首次和后续查询**　只有主动查询时，后台线程才会遍历变更后文件，按每块最多 1 MiB 验证记录并建立空间索引。每块存 6 个双精度边界值，共 48 字节，最多 131,072 块。查询中止或失败时保留原视图，未完成的索引不会复用。下次在同一份已打开的文件中查询时，只有确定不可能入选的块才会跳过。重新选择文件或刷新页面需要重建索引。点序很分散时仍可能读遍所有块。界面统计两份文件的头部、搜索和取回记录时请求的全部字节，包含合并相邻读取时跨过的间隔。变更前文件未做全量检查。
+
+**点号很分散时**　扫描变更后文件时，MoonPCD 直接保留入选记录的原始字节。确定近邻后，只需回读变更前文件。间隔不超过 8 KiB 的记录可以合并读取，单段最多 1 MiB，最多同时读取 8 段。返回的数据按原点号填回对应位置，面板显示已读段数。入选记录的 8 MiB 预算只针对单侧原始记录，未包含索引、读取缓冲、临时副本和绘制开销。
+
+**报告能核对什么**　只接受两份带 XYZ 的小端 `DATA binary` 文件。核对文件名、各自的头部与长度、总点数、字段兼容性、报告点号和指定分量的前后值。点号从 1 开始，分量从 0 开始。报告路径只作提示，不会自动打开本机路径。同名文件在该点碰巧相同仍可能通过，不能据此确认整份文件的身份、点序或其他点的值。需要全量结论时重新运行命令行。命令行默认严格比较，允许字段重排时显式加 `--by-name`。查看器局部比较按名称对齐。
+
+报告上限为 4 MiB、4,096 条可定位明细。大报告可保留目标文件对应的完整 JSON 行。只列出 `points_compared=true` 的 `component` 明细。报告仅含元数据差异，或 `--limit` 截掉所需明细时，查看器无法从中恢复该点。
+
 ## 预览边界
 
-输入文件最多 128 MiB，解码后的紧密点记录最多 64 MiB。查看器先用 MoonPCD 校验并解码整份文件，再按原始点序均匀取样，最多保留 30,000 点及 8 MiB 样本记录。采样后跳过 XYZ 含 NaN 的点。采样可能遗漏稀疏目标，色标和框选只反映预览点。点云必须包含名称为 `x`、`y`、`z` 的单分量坐标字段。
+除上述 binary 分块预览和报告定位外，整文件输入最多 128 MiB，解码后的紧密点记录最多 64 MiB。ASCII 和 binary_compressed 仍按整份文件校验、解码再采样。标准版最多保留 30,000 点及 8 MiB 样本记录。采样可能遗漏稀疏目标，色标和框选只反映预览点。点云必须包含名称为 `x`、`y`、`z` 的单分量坐标字段。
 
-比较模式同样先读取两份文件并统计全部差异。超过显示上限时，变化点和未变点分别按点序取样，优先保留稀少的变化点。面板分别显示全量变化点数和视图中高亮的点数。每个输入仍受上述文件和解码大小限制。
+未附报告时，比较模式先读取两份文件并统计全部差异。超过显示上限时，变化点和未变点分别按点序取样，优先保留稀少的变化点。面板分别显示全量变化点数和视图中高亮的点数。每个输入仍受上述文件和解码大小限制。
 
-标准查看器使用原生 WebGL2 和 Canvas。点很稀疏时 EDL 的轮廓提升有限，局部法线在密度变化和交界处也可能不稳定。超大文件流式预览尚未提供。
+标准查看器使用原生 WebGL2 和 Canvas。点很稀疏时 EDL 的轮廓提升有限，局部法线在密度变化和交界处也可能不稳定。
 
 ## 浏览器回归
 
@@ -113,7 +198,55 @@ python3 integrations/viewer/build.py --spark --sample _build/spark-round2/Waldec
 npm --prefix _build/browser install --no-audit --no-fund playwright-core@1.57.0
 NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
   node integrations/viewer/check_browser.cjs
+NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
+  node integrations/viewer/check_large.cjs
+NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
+  node integrations/viewer/check_edit.cjs
+NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
+  node integrations/viewer/check_report.cjs
+NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
+  VIEWER_REPORT_DIR=_build/terrain-review node integrations/viewer/check_spatial.cjs
 node integrations/viewer/spark/check_surface.mjs
 NODE_PATH="$PWD/_build/browser/node_modules" CHROME_BIN="$(command -v google-chrome)" \
   node integrations/viewer/spark/check_browser.cjs
 ```
+
+`check_edit.cjs` 检查选区、删点、粘贴、重排追加和下载回读，并以逻辑 1 GiB 文件核对跨区间编辑。可用 `make_report_demo.py` 生成 `--mib 68` 地形，将环境变量 `VIEWER_EDIT_FILE` 指向生成的 `before/terrain.pcd`，追加一次真实磁盘下载，逐字节核对删去中间一点后的所有剩余记录。
+
+`check_large.cjs` 用共享数据块构造 1 GiB 和 96 MiB 浏览器文件，检查读取预算、点号、原始属性和异常恢复。如需另测本机文件，预留至少 1 GiB 的临时空间，在相同的 Node 和 Chrome 环境运行 `node integrations/viewer/benchmark_large.cjs`。脚本写入 67,108,864 个合成彩色地形点，连续三轮打开概览和定位末点，完成后清理文件。小端 binary 点记录每点 16 字节，末点的 `ring` 为 151。
+
+`check_report.cjs` 用两份逻辑大小为 1 GiB 的合成文件检查首中尾、重排字段、同坐标点、错误文件和过期报告。若已生成上面的地形文件和命令行报告，设置环境变量 `VIEWER_REPORT_DIR=_build/terrain-review` 会追加磁盘文件测试，分别核对前后读取量和局部近邻，并记录耗时与主页面堆快照。
+
+`check_spatial.cjs` 需要上面生成的地形文件与报告。脚本用独立的 Node.js 全扫描逐一核对首、中、尾三个位置的入选点号，对中间点再查一次，记录冷启动与复用索引时的耗时、实际切片读取量和索引字节数。主页面堆快照不含后台线程，不能当作峰值内存。另测跨块等距、无效坐标、取消、同名文件更换及区间外的坏数据。设置 `SPATIAL_LOCAL_SCREENSHOT` 和 `SPATIAL_SCREENSHOT` 可分别保存点序区间聚焦与全文件近邻画面。
+
+另跑一次 1 GiB 样例并设置 `SPATIAL_HEAP=1`，可通过 Chrome 调试协议每 50 毫秒采样一次首次查询的 Worker。输出的 `workerHeap.maxUsed` 和 `maxBacking` 分别表示采样时 JS 堆使用量和外部缓冲等存储的最大字节数。两者可能出现在不同时间，采样也可能漏掉瞬时峰值。计时对照请关闭此选项。
+
+### 对比有序和乱序文件
+
+在仓库根目录运行。测试会在 `_build` 下创建临时目录，每次写入两份合成文件，结束后清理。默认每份 128 MiB，按行存放和打乱点序各测一次。运行 1 GiB 用例前请预留超过 2 GiB 空间。
+
+```sh
+export NODE_PATH="$PWD/_build/browser/node_modules"
+export CHROME_BIN="$(command -v google-chrome)"
+SPATIAL_TRIALS=3 node integrations/viewer/benchmark_spatial.cjs
+SPATIAL_LAYOUT=shuffled SPATIAL_MIB=1024 node integrations/viewer/benchmark_spatial.cjs
+SPATIAL_LAYOUT=shuffled SPATIAL_STRIDE=128 SPATIAL_HEAP=1 node integrations/viewer/benchmark_spatial.cjs
+```
+
+命令末尾可以依次传入旧版和新版 HTML 路径。脚本用同一对文件分别运行两个版本，多轮时交替执行顺序。每轮首次查询后返回点序区间，再查同一点。两种点序对应同一片平面网格。按行存放时，中心位于地块边界附近。脚本按坐标独立枚举中心周围的候选点，再按该文件的原点号处理等距情况，逐个核对 8,192 个点的点号、两侧坐标、强度和宽字段末分量。改变点序会改变等距点的取舍。
+
+`visited` 是本次扫描的块数。`gatherReads` 和 `gatherBytes` 只统计回读阶段的请求次数和字节数。`postScanMs` 包含结果排序、打包、回读和校验比较。`viewMs` 从创建工作线程前计至场景数据更新，不含打开文件、初次定位及等待画面呈现。首次查询指页面尚未建立索引，测试不清除系统文件缓存。
+
+要保留一对乱序文件手动复查，可在已设置上述 Node 环境后运行以下命令。`SPATIAL_DEMO_DIR` 必须指向尚不存在的新目录。此模式只生成文件，报告由原生命令行实际比对产生。选择两份 `grid.pcd` 和报告后，可定位第 86,273 点的强度变化。
+
+```sh
+dir=_build/shuffled-demo
+SPATIAL_DEMO_DIR="$dir" SPATIAL_MIB=32 SPATIAL_STRIDE=128 node integrations/viewer/benchmark_spatial.cjs
+moon build cmd/moonpcd --target native
+code=0
+_build/native/debug/build/cmd/moonpcd/moonpcd.exe diff-dir \
+  "$dir/before" "$dir/after" --jsonl > "$dir/diff.jsonl" || code=$?
+test "$code" = 4
+```
+
+单文件计时从浏览器收到文件或定位事件开始，报告计时从发起提交或切换明细开始，均到界面更新后再等待两个动画帧。文件生成耗时不计入，未清空磁盘缓存。`bytesRead` 与报告测试的 `bytes` 是页面申请的点云字节总量，包含头部探测，系统预读不计入。`mainJsHeapAfter` 仅为操作后主页面的 JS 堆快照，不能据此推算浏览器峰值内存。

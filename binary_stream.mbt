@@ -14,6 +14,14 @@ pub fn BinaryBlock::records(self : BinaryBlock) -> BytesView {
 }
 
 ///|
+/// Borrow this validated block as a one-row cloud with the default viewpoint.
+/// Local point 0 corresponds to first_point in the source. The usual 64 MiB
+/// limit applies. This does not copy or rescan the underlying records.
+pub fn BinaryBlock::as_cloud(self : BinaryBlock) -> Cloud raise PcdError {
+  { meta: metadata(self.layout, self.points, 1), data: self.data, }
+}
+
+///|
 pub fn BinaryBlock::get(
   self : BinaryBlock,
   point : Int32,
@@ -84,9 +92,19 @@ pub fn BinaryStream::consume(
   }
   let layout = self.meta.layout
   let points = size / layout.stride
-  let first_point = self.consumed
-  validate_binary_values(layout, data, points, first_point)
+  let block = checked_binary_block(layout, data, self.consumed, points)
   self.consumed += points
+  block
+}
+
+///|
+fn checked_binary_block(
+  layout : Layout,
+  data : BytesView,
+  first_point : Int32,
+  points : Int32,
+) -> BinaryBlock raise PcdError {
+  validate_binary_values(layout, data, points, first_point)
   { first_point, points, layout, data, }
 }
 

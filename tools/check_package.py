@@ -2,7 +2,9 @@
 
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
@@ -16,6 +18,10 @@ def extract_candidate(archive, destination):
         "moon.mod", "moon.pkg", "LICENSE", "README.md", PACKAGE_DOC,
         "pkg.generated.mbti", "docs/quickstart.zh-CN.md", "testdata/mixed_binary.pcd",
         "cmd/moonpcd/moon.pkg", "examples/centroid/moon.pkg",
+        "examples/neighbors/main.mbt", "examples/neighbors/moon.pkg", "examples/neighbors/README.md",
+        "examples/neighbors/moon.mod", "examples/neighbors/moon.work",
+        "tools/check_neighbors.py", "tools/check_neighbors_pcl.py", "tools/pcl_neighbors.cpp",
+        "binary_file.mbt", "spatial.mbt",
     }
     allowed_dir = {"cmd", "docs", "examples", "testdata", "tools"}
     with ZipFile(archive) as z:
@@ -44,6 +50,23 @@ def extract_candidate(archive, destination):
         z.extractall(destination)
         print(f"Audited {len(names)} files in {archive.name}")
         return z.read(PACKAGE_DOC).decode("utf-8")
+
+
+def check_neighbors(root, core):
+    # Relocate only the consumer's own sources. The clean workspace supplies
+    # its dependency from the ZIP, with no path back to the original checkout.
+    example = core / "examples/neighbors"
+    app = root / "neighbors"
+    app.mkdir()
+    for name in ("moon.mod", "moon.pkg", "main.mbt"):
+        shutil.copyfile(example / name, app / name)
+    (root / "moon.work").write_text('members = ["core", "neighbors"]\n')
+    subprocess.run(["moon", "fmt", "--check", "."], cwd=app, check=True)
+    subprocess.run(["moon", "build", ".", "--target", "native", "--release"],
+                   cwd=app, check=True)
+    executable = root / "_build/native/release/build/example/neighbors/neighbors.exe"
+    subprocess.run([sys.executable, "tools/check_neighbors.py", "--app", executable],
+                   cwd=core, check=True)
 
 
 def main():
@@ -76,7 +99,8 @@ def main():
         ], cwd=core, text=True, stdout=subprocess.PIPE)
         if result.returncode != 4 or "point 2 ring: expected 7, actual 6" not in result.stdout:
             raise ValueError(f"Packaged diff example failed: {result.returncode}\n{result.stdout}")
-    print(f"Verified {archive.name} with a clean Native/JS consumer and the packaged CLI and centroid examples")
+        check_neighbors(root, core)
+    print(f"Verified {archive.name} with clean Native/JS consumers, neighbors, CLI and centroid examples")
 
 
 if __name__ == "__main__":

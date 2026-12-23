@@ -166,6 +166,8 @@ def main():
         'DEMO_AFTER': b64encode(demo_after).decode('ascii'),
         'DENSE_DEMO': b64encode(equipment).decode('ascii'),
         'DEPTH': (web / 'depth.js').read_text(encoding='utf-8'),
+        'EDITOR': (web / 'editor.js').read_text(encoding='utf-8'),
+        'SPATIAL': (web / 'spatial.js').read_text(encoding='utf-8'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),
         'SPARK': spark_script,
         'SAMPLE': sample_data,

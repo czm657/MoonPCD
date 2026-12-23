@@ -8,6 +8,8 @@ import {
 // Values
 pub fn binary_comparison(Metadata, Metadata, max_details? : Int32, by_name? : Bool) -> BinaryComparison
 
+pub fn binary_file(Header, Int64) -> BinaryFile raise PcdError
+
 pub fn binary_statistics(Metadata, ArrayView[String]) -> BinaryStatistics raise PcdError
 
 pub fn binary_stream(Header, block_bytes? : Int32) -> BinaryStream raise PcdError
@@ -25,6 +27,8 @@ pub fn from_rows(Metadata, Array[Array[Value]]) -> Cloud raise PcdError
 pub fn layout(Array[(String, Scalar, Int32)]) -> Layout raise PcdError
 
 pub fn metadata(Layout, Int32, Int32, viewpoint? : Array[Double]) -> Metadata raise PcdError
+
+pub fn nearest_points((Double, Double, Double), Int32, Int32, keep_records? : Layout) -> NearestPoints raise PcdError
 
 pub fn parse_header(Bytes) -> Header raise PcdError
 
@@ -46,6 +50,7 @@ pub struct BinaryBlock {
   points : Int32
   // private fields
 }
+pub fn BinaryBlock::as_cloud(Self) -> Cloud raise PcdError
 pub fn BinaryBlock::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
 pub fn BinaryBlock::records(Self) -> BytesView
 
@@ -61,6 +66,22 @@ pub struct BinaryComparisonResult {
   details : ArrayView[Difference]
   points_compared : Bool
 }
+
+pub struct BinaryFile {
+  meta : Metadata
+  data_offset : Int32
+}
+pub fn BinaryFile::header_for_points(Self, Int32) -> Bytes raise PcdError
+pub fn BinaryFile::range(Self, Int32, Int32) -> BinaryRange raise PcdError
+
+pub struct BinaryRange {
+  first_point : Int32
+  points : Int32
+  offset : Int64
+  byte_count : Int64
+  // private fields
+}
+pub fn BinaryRange::validate(Self, BytesView) -> BinaryBlock raise PcdError
 
 pub struct BinaryStatistics {
   // private fields
@@ -82,9 +103,11 @@ pub struct Cloud {
   meta : Metadata
   // private fields
 }
+pub fn Cloud::append_points(Self, Self) -> Self raise PcdError
 pub fn Cloud::compare(Self, Self, max_details? : Int32, by_name? : Bool, visit_component? : (Int32, Field, Int32) -> Unit) -> Comparison
 pub fn Cloud::crop_box(Self, (Double, Double, Double), (Double, Double, Double)) -> Self raise PcdError
 pub fn Cloud::field_stats(Self, String) -> ArrayView[ComponentStats] raise PcdError
+pub fn Cloud::filter_points(Self, ArrayView[Int32], keep? : Bool) -> Self raise PcdError
 pub fn Cloud::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
 pub fn Cloud::records(Self) -> BytesView
 pub fn Cloud::select_fields(Self, ArrayView[String]) -> Self raise PcdError
@@ -156,6 +179,14 @@ pub struct Metadata {
 }
 pub fn Metadata::viewpoint(Self) -> ArrayView[Double]
 
+pub struct NearestPoints {
+  // private fields
+}
+pub fn NearestPoints::add(Self, BinaryBlock) -> SpatialBounds? raise PcdError
+pub fn NearestPoints::indexes(Self) -> Array[Int32]
+pub fn NearestPoints::may_match(Self, SpatialBounds) -> Bool
+pub fn NearestPoints::records(Self) -> Bytes raise PcdError
+
 #derive(Eq, @debug.Debug)
 pub(all) enum Scalar {
   I8
@@ -168,6 +199,12 @@ pub(all) enum Scalar {
   F64
 }
 pub fn Scalar::size(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SpatialBounds {
+  min : (Double, Double, Double)
+  max : (Double, Double, Double)
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Value {

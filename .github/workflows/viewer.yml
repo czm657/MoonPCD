@@ -23,16 +23,20 @@ jobs:
           bash tools/install-ci-moonbit.sh "$moon_home"
           echo "MOON_HOME=$moon_home" >> "$GITHUB_ENV"
           echo "$moon_home/bin" >> "$GITHUB_PATH"
-      - name: Build the self-contained viewer and a compressed fixture
+      - name: Rebuild from the full source ZIP and verify the native diff report
         run: |
-          moon -C integrations/viewer fmt --check .
-          python3 integrations/viewer/build.py --pages
-          moon run cmd/moonpcd --target native -- convert testdata/mixed_binary.pcd _build/viewer-check-compressed.pcd --to binary_compressed
+          python3 -B integrations/viewer/test_source.py
+          python3 -B integrations/viewer/check_source.py _build/review
       - name: Verify offline file loading and interaction in Chrome
+        working-directory: _build/review/src
         run: |
           npm --prefix _build/browser install --no-audit --no-fund playwright-core@1.57.0
           export NODE_PATH="$PWD/_build/browser/node_modules"
           export CHROME_BIN="$(command -v google-chrome)"
           export VIEWER_COMPRESSED="$PWD/_build/viewer-check-compressed.pcd"
           node integrations/viewer/check_browser.cjs
+          node integrations/viewer/check_large.cjs
+          node integrations/viewer/check_edit.cjs
+          VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_report.cjs
+          VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_spatial.cjs
           node integrations/viewer/check_pages.cjs

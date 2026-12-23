@@ -57,6 +57,10 @@ fn load_value(data : BytesView, pos : Int32, scalar : Scalar) -> Value {
 ///|
 /// Widen a component exactly for numeric operations across scalar types.
 fn load_numeric(data : BytesView, pos : Int32, scalar : Scalar) -> Double {
+  // The common XYZ path does not need an intermediate boxed Value.
+  if scalar == F32 {
+    return Float::reinterpret_from_int(word(data, pos)).to_double()
+  }
   match load_value(data, pos, scalar) {
     Signed(x) => x.to_double()
     Unsigned(x) => x.to_double()
@@ -134,13 +138,23 @@ fn validate_binary_values(
     if f.scalar != F32 && f.scalar != F64 {
       continue
     }
+    let width = f.scalar.size()
+    let single = f.scalar == F32
     for p in 0..<points {
       for k in 0..<f.count {
-        let pos = p * layout.stride + f.offset + k * f.scalar.size()
-        let infinite = match load_value(bytes, pos, f.scalar) {
-          Single(x) => x.is_inf()
-          Real(x) => x.is_inf()
-          _ => false
+        let pos = p * layout.stride + f.offset + k * width
+        // Both IEEE formats require the seven highest exponent bits to
+        // be set. Most finite values need only this one byte checked.
+        if (bytes[pos + width - 1].to_int() & 0x7f) != 0x7f {
+          continue
+        }
+        // IEEE 754 infinities have an all-ones exponent and zero fraction.
+        // Test the raw words directly; NaN payloads must remain untouched.
+        let infinite = if single {
+          (word(bytes, pos) & 0x7fffffff) == 0x7f800000
+        } else {
+          (word(bytes, pos + 4) & 0x7fffffff) == 0x7ff00000 &&
+          word(bytes, pos) == 0
         }
         if infinite {
           raise Invalid("point \{first_point+p+1} \{f.name}[\{k}]: infinity")

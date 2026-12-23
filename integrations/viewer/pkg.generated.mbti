@@ -4,9 +4,29 @@ package "czm657/moonpcd_viewer"
 // Values
 pub fn diff_preview(Bytes, Bytes) -> Preview
 
+pub fn edit_append(Bytes, Bytes) -> Preview
+
+pub fn edit_filter(Bytes, FixedArray[Int32], Bool) -> Preview
+
+pub fn edit_header(Bytes, Double, Int32) -> Preview
+
+pub fn edit_records(Bytes, Bytes) -> Preview
+
+pub fn edit_size(Bytes) -> Preview
+
 pub fn preview(Bytes) -> Preview
 
 pub fn preview_dense(Bytes) -> Preview
+
+pub fn range_diff_preview(Bytes, Double, Bytes, Double, Int32, Bool, Bytes, Bytes) -> Preview
+
+pub fn range_plan(Bytes, Double, Int32, Bool) -> Preview
+
+pub fn range_preview(Bytes, Double, Int32, Bytes, Bool) -> Preview
+
+pub fn spatial_preview(Bytes, Double, Bytes, Double, Int32, FixedArray[Int32], Bytes, Bytes) -> Preview
+
+pub fn spatial_search(Bytes, Double, Int32, Double, Double, Double) -> Preview
 
 // Errors
 

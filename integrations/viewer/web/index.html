@@ -24,15 +24,36 @@
   <dialog id="pair-dialog" aria-labelledby="pair-title">
     <form id="pair-form" method="dialog">
       <h2 id="pair-title">比较两份 PCD</h2>
-      <p>按原文件点序配对，字段按名称对齐。</p>
+      <p>按原始点序配对，字段按名称对齐。整文件比较限每份输入 128 MiB、解码后 64 MiB。大文件可附上命令行报告，直接查看变化点。</p>
       <label for="before-file">变更前 · 基准文件</label>
       <input id="before-file" type="file" accept=".pcd" required>
       <label for="after-file">变更后 · 对比文件</label>
       <input id="after-file" type="file" accept=".pcd" required>
+      <div class="panel-title">
+        <label for="report-file">可选 · 差异报告（JSONL）</label>
+        <button id="clear-report" type="button" hidden>移除报告</button>
+      </div>
+      <input id="report-file" type="file" accept=".jsonl,.ndjson" aria-describedby="report-hint">
+      <p id="report-hint" role="status">用 diff-dir --jsonl 生成，限 4 MiB。仅适用于两份同名的小端 binary 文件。</p>
+      <label for="report-detail" hidden>要复查的差异</label>
+      <select id="report-detail" hidden></select>
       <div class="dialog-actions">
         <button id="demo-diff" type="button">试用道路差异</button>
         <button id="cancel-pair" type="button">取消</button>
-        <button class="primary" type="submit">开始比较</button>
+        <button class="primary" id="start-pair" type="submit">开始比较</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="rows-dialog" aria-labelledby="rows-title">
+    <form id="rows-form">
+      <h2 id="rows-title">粘贴点记录</h2>
+      <p>每行一个点，按下方顺序填写所有字段，用空格、制表符或逗号分隔。坐标系和单位应与当前文件一致。</p>
+      <label for="rows-input" id="rows-schema"></label>
+      <textarea id="rows-input" rows="7" maxlength="1048576" required spellcheck="false" placeholder="可直接粘贴表格中的多行数据"></textarea>
+      <p id="rows-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="rows-cancel" type="button">取消</button>
+        <button class="primary" type="submit">追加到末尾</button>
       </div>
     </form>
   </dialog>
@@ -50,8 +71,51 @@
         <div id="notice" role="alert" hidden></div>
         <div class="hint">拖动旋转 <span>·</span> 滚轮缩放 <span>·</span> 点击取点</div>
       </div>
+      <section id="edit-bar" aria-label="批量编辑" hidden>
+        <div class="edit-tools">
+          <strong id="edit-count" role="status"></strong>
+          <select id="edit-mode" aria-label="选区操作">
+            <option value="replace">新选区</option>
+            <option value="add">补选 · Shift</option>
+            <option value="remove">减选 · Alt</option>
+          </select>
+          <button id="edit-invert" title="只反选当前预览中可绘制的点">反选</button>
+          <button id="edit-delete" title="删除选中的点 (Delete)" disabled>删除选中</button>
+          <button id="edit-keep" disabled>只留选中</button>
+          <button id="edit-import">追加 PCD</button>
+          <input type="file" id="edit-append" accept=".pcd" multiple hidden>
+          <button id="edit-paste">粘贴点</button>
+          <div class="edit-history">
+            <button id="edit-undo" title="Ctrl + Z" disabled>撤销</button>
+            <button id="edit-redo" title="Ctrl + Shift + Z" disabled>重做</button>
+            <button id="edit-save" class="primary" disabled>另存为 PCD</button>
+          </div>
+        </div>
+        <p id="edit-note"></p>
+      </section>
     </section>
     <aside aria-label="显示与点记录">
+      <form class="panel" id="range-controls" hidden novalidate>
+        <div class="panel-title">
+          <h2 id="range-mode">分块概览</h2>
+          <button id="show-overview" type="button">返回概览</button>
+        </div>
+        <div id="report-review" hidden>
+          <label for="report-jump">报告中的变化点</label>
+          <select id="report-jump"></select>
+          <p id="report-status" role="status"></p>
+          <label class="mark-toggle" id="near-label"><input type="checkbox" id="report-near"> 聚焦定位点 · 仅取本区间最近的 8,192 点</label>
+          <button id="report-global" type="button" aria-describedby="global-hint">查找全文件近邻</button>
+          <p id="global-hint" role="status"></p>
+        </div>
+        <label class="mark-toggle" id="dense-label" title="从原文件多读一些点，减少连续表面上的空隙。首次绘制会稍慢。"><input id="range-dense" type="checkbox"> 高清预览 · 最多 24 万点</label>
+        <label for="point-number">当前文件点号（从 1 开始）</label>
+        <div class="range-jump">
+          <input id="point-number" type="text" inputmode="numeric" autocomplete="off" aria-describedby="range-status">
+          <button id="locate-point" class="primary" type="submit">定位</button>
+        </div>
+        <p id="range-status" role="status"></p>
+      </form>
       <section id="diff-panel" class="panel" hidden>
         <h2>差异</h2>
         <p id="diff-total" role="status"></p>
@@ -93,7 +157,7 @@
         <div id="changes-scroll" hidden><table id="changes"><thead><tr><th scope="col">字段</th><th scope="col">变更前</th><th scope="col">变更后</th></tr></thead><tbody></tbody></table></div>
         <dl id="values"></dl>
       </section>
-      <p class="local">文件在浏览器内处理<br><span id="preview-limit">预览至多 30,000 点，输入至多 128 MiB</span></p>
+      <p class="local">文件在浏览器内处理<br><span id="preview-limit">大文件支持小端 binary 分块预览。快速模式最多 3 万点，高清模式最多 24 万点。</span></p>
     </aside>
   </main>
   <footer><details><summary>开源许可</summary><pre><!-- LICENSES --></pre></details></footer>
@@ -103,6 +167,8 @@
   <script id="dense-demo-data" type="text/plain"><!-- DENSE_DEMO --></script>
   <script id="sample-data" data-label="<!-- SAMPLE_LABEL -->" type="text/plain"><!-- SAMPLE --></script>
   <script><!-- DEPTH --></script>
+  <script><!-- EDITOR --></script>
+  <script><!-- SPATIAL --></script>
   <!-- SPARK -->
   <script><!-- APP --></script>
 </body>

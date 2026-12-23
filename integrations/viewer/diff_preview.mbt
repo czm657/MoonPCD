@@ -70,11 +70,40 @@ fn diff_indexes(
 
 ///|
 fn sampled_cloud(
-  cloud : @pcd.Cloud,
+  meta : @pcd.Metadata,
   count : Int32,
   records : Bytes,
 ) -> @pcd.Cloud raise @pcd.PcdError {
-  @pcd.from_records(@pcd.metadata(cloud.meta.layout, count, 1), records[:])
+  @pcd.from_records(@pcd.metadata(meta.layout, count, 1), records[:])
+}
+
+///|
+// Flags are indexed by byte offset in the *before* layout, including when
+// declarations in the after file are reordered.
+fn sample_changes(
+  before : @pcd.Cloud,
+  after : @pcd.Cloud,
+) -> (Bytes, Array[Bool], Int32) raise @pcd.PcdError {
+  let count = before.meta.points
+  let stride = before.meta.layout.stride
+  let flags = Array::make(count * stride, b'\x00')
+  let changed = Array::make(count, false)
+  let mut components = 0
+  let summary = before.compare(after, by_name=true, max_details=0, visit_component=(
+    point,
+    field,
+    component,
+  ) => {
+    flags[point * stride + field.offset + component * field.scalar.size()] = b'\x01'
+    changed[point] = true
+    components += 1
+  })
+  guard summary.points_compared else {
+    raise @pcd.Invalid(
+      "两份点云的字段名称、类型或分量数不匹配",
+    )
+  }
+  (Bytes::from_array(flags[:]), changed, components)
 }
 
 ///|
@@ -127,21 +156,12 @@ fn diff_pair(
   let indexes = diff_indexes(changed, total, changed_count, count)
   let before_records = sample_records(before, indexes)
   let after_records = sample_records(after, indexes)
-  let stride = before.meta.layout.stride
-  let flags = Array::make(count * stride, b'\x00')
-  let before_sample = sampled_cloud(before, count, before_records)
-  let after_sample = sampled_cloud(after, count, after_records)
-  ignore(
-    before_sample.compare(after_sample, by_name=true, max_details=0, visit_component=(
-      point,
-      field,
-      component,
-    ) => {
-      flags[point * stride + field.offset + component * field.scalar.size()] = b'\x01'
-    }),
+  let (flags, sample_changed, _) = sample_changes(
+    sampled_cloud(before.meta, count, before_records),
+    sampled_cloud(after.meta, count, after_records),
   )
   info["indexes"] = ToJson::to_json(indexes)
-  info["changed"] = ToJson::to_json(indexes.map(i => was_changed(changed, i)))
+  info["changed"] = ToJson::to_json(sample_changed)
   info["changedPoints"] = ToJson::to_json(changed_count)
   info["changedComponents"] = ToJson::to_json(components)
   info["beforeFields"] = fields_json(before.meta)
@@ -149,7 +169,7 @@ fn diff_pair(
     Json::object(info).stringify(),
     after_records,
     before_records,
-    Bytes::from_array(flags[:]),
+    flags,
   )
 }
 
@@ -157,6 +177,97 @@ fn diff_pair(
 #export_name("diff_preview")
 pub fn diff_preview(before : Bytes, after : Bytes) -> Preview {
   diff_pair(before, after) catch {
+    @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) => {
+      let info : Json = { "error": ToJson::to_json(reason) }
+      output(info.stringify(), b"")
+    }
+  }
+}
+
+///|
+fn window_cloud(
+  plan : RangePreviewPlan,
+  bytes : Bytes,
+  side : String,
+) -> @pcd.Cloud raise @pcd.PcdError {
+  // Validate before rebasing so malformed values retain their source point.
+  plan.ranges[0].validate(bytes[:]).as_cloud() catch {
+    @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) =>
+      raise @pcd.Invalid("\{side} · \{reason}")
+  }
+}
+
+///|
+fn compare_windows(
+  left : RangePreviewPlan,
+  right : RangePreviewPlan,
+  before : Bytes,
+  after : Bytes,
+) -> Preview raise @pcd.PcdError {
+  let a = left.source.meta
+  let b = right.source.meta
+  guard a.points == b.points else {
+    raise @pcd.Invalid("两份点云的总点数不同")
+  }
+  guard left.ranges.length() == 1 &&
+    right.ranges.length() == 1 &&
+    left.ranges[0].first_point == right.ranges[0].first_point &&
+    left.count == right.count else {
+    raise @pcd.Invalid("两份点云的读取区间不一致")
+  }
+  let count = right.count
+  let first = right.ranges[0].first_point
+  let info = range_info(right)
+  info["indexes"] = ToJson::to_json(Array::makei(count, i => first + i))
+  compared_preview(
+    info,
+    window_cloud(left, before, "变更前"),
+    window_cloud(right, after, "变更后"),
+    before,
+    after,
+  )
+}
+
+///|
+// Contiguous windows and gathered neighbors share the same exact comparison.
+fn compared_preview(
+  info : Map[String, Json],
+  left : @pcd.Cloud,
+  right : @pcd.Cloud,
+  before : Bytes,
+  after : Bytes,
+) -> Preview raise @pcd.PcdError {
+  let (flags, changed, components) = sample_changes(left, right)
+  info["compared"] = ToJson::to_json(true)
+  info["changed"] = ToJson::to_json(changed)
+  info["changedPoints"] = ToJson::to_json(changed.filter(x => x).length())
+  info["changedComponents"] = ToJson::to_json(components)
+  info["beforeFields"] = fields_json(left.meta)
+  diff_output(Json::object(info).stringify(), after, before, flags)
+}
+
+///|
+#export_name("range_diff_preview")
+pub fn range_diff_preview(
+  before_header : Bytes,
+  before_size : Double,
+  after_header : Bytes,
+  after_size : Double,
+  focus : Int32,
+  dense : Bool,
+  before : Bytes,
+  after : Bytes,
+) -> Preview {
+  try {
+    guard focus >= 0 &&
+      prepare_ranges(before_header, before_size, focus, dense~) is Some(left) &&
+      prepare_ranges(after_header, after_size, focus, dense~) is Some(right) else {
+      raise @pcd.Invalid(
+        "局部比较需要两份 DATA binary 文件和有效点号",
+      )
+    }
+    compare_windows(left, right, before, after)
+  } catch {
     @pcd.Invalid(reason) | @pcd.Unsupported(reason) | @pcd.Limit(reason) => {
       let info : Json = { "error": ToJson::to_json(reason) }
       output(info.stringify(), b"")

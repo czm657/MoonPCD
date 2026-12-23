@@ -42,8 +42,42 @@ by a field and inspect the original records by clicking on the cloud. Open a
 before/after pair to highlight changed points and inspect both values using
 MoonPCD's field-name-aware comparison. WebGL2 provides depth-tested points,
 adjustable depth-edge shading and visible-point picking, with a Canvas fallback.
+For a single little-endian binary file with more than 64 MiB of records,
+the local viewer reads a sampled overview. Enter a one-based point number
+to inspect a contiguous window of records, including the selected point.
+Only the header, file length and previewed records are checked. Use the CLI
+for full validation or comparison of large files.
+To review a `diff-dir --jsonl` report, choose **比较 PCD** in the locally
+built viewer and supply both binary files and the report. Selecting a
+component verifies both values at the original point number. The viewer
+compares only the loaded window. **聚焦定位点** searches that window without
+reading more data. To find neighbors outside the window, choose
+**查找全文件近邻**. This scans the after-file in blocks the first time,
+retains the winning records and fetches their counterparts from the before-file. The viewer
+compares only those records. Subsequent searches on the same open file
+can skip distant blocks using in-memory bounds.
 The [online demo](https://czm657.github.io/MoonPCD/) opens directly on the synthetic
 road diff, with before/after values visible. [Viewer build and preview](https://github.com/czm657/MoonPCD/tree/main/integrations/viewer)
+
+## Batch point edits
+
+Open a single cloud in the locally built viewer. Click or box-select points,
+use Shift to add to the selection or Alt to subtract, then remove or keep
+the selection. Import compatible PCD files or paste complete rows to append
+points. Undo and redo are available before exporting a new binary PCD.
+Box selection includes occluded points in the preview. With sampling,
+only previewed points can be selected. Removing them leaves the other
+records intact. Keeping only the selection discards all other records.
+
+For library users, `cloud.filter_points([2, 0, 2][:])` drops original
+zero-based points 0 and 2 once each. Add `keep=true` to retain those points
+in original order. `cloud.append_points(other)` aligns fields by name,
+requires identical types and counts, and appends complete records without
+registration or deduplication. Changes in point count flatten the cloud
+to one row and retain the first viewpoint. Resident clouds are limited
+to 64 MiB of records. For larger binary sources, `file.header_for_points(n)`
+builds a new flat header for use with unchanged record slices. The caller
+must supply and check the matching payload.
 
 ## LAS point clouds
 
@@ -59,7 +93,8 @@ and extra bytes. The core module has no MoonLAS dependency.
 
 Run `python3 tools/check_package.py` with MoonBit, Python and Node.js installed
 to audit the local ZIP and run the API example in a clean Native and JS consumer.
-The script also runs the CLI and centroid examples against the extracted archive.
+The script also runs the CLI and centroid examples, then copies the standalone
+neighbors application out of the extracted package and tests it as a sibling module.
 This works offline with the tools installed.
 
 The [centroid example](examples/centroid/main.mbt) is a separate package that
@@ -331,6 +366,64 @@ For comparisons, `binary_comparison` checks the declarations and accepts
 aligned block pairs when their points are comparable. Its result reports a
 64-bit difference count. Drain and verify both streams even if the declarations
 prevent point-by-point comparison.
+
+## Read a range of binary records
+
+Parse the header with `parse_stream_header`, then call
+`binary_file(header, file_size)` with the total byte length including the
+header. For `file.range(first_point, points)`, use a zero-based first point
+and a positive record count. Read `range.byte_count` bytes at the absolute
+`range.offset` (both Int64) and pass the resulting byte view to
+`range.validate`. The returned `BinaryBlock` exposes the original first
+point and block-local field access. For up to 64 MiB of records,
+`block.as_cloud()` borrows the validated bytes as a one-row cloud with
+the default viewpoint. A local comparison at index `i` corresponds to CLI
+point number `block.first_point + i + 1`. Split large reads on record boundaries.
+Checking one range leaves the rest of the payload unverified.
+
+## Find neighbors across binary blocks
+
+The [Native neighbors example](examples/neighbors/README.md) is a separate
+MoonBit module. It reads file ranges with the standard library and passes
+them to MoonPCD's public API. Its `moon.work` resolves the current local
+sources even though the manifest version is still 0.1.0.
+
+```sh
+moon -C examples/neighbors build . --target native --release
+app=examples/neighbors/_build/native/release/build/example/neighbors/neighbors.exe
+"$app" testdata/mixed_binary.pcd 2 2 4
+python3 tools/check_neighbors.py --app "$app"
+```
+
+Here `2` is the requested neighbor count, followed by source points 2 and 4.
+Both JSON lines include `"neighbors":[2,4]`. The example uses one-based
+point numbers, like a CLI report. The first query scans every record and
+builds block bounds. Later queries in the same process reuse those bounds.
+Keep the input unchanged during the run. Check the exit status even if an
+earlier query already returned a result.
+
+Create `nearest_points((x, y, z), anchor, limit)` with the finite coordinates
+of a zero-based source point and a limit of 1–8,192 including that point.
+Pass disjoint, validated blocks of the same cloud to `query.add(block)`.
+For a full search cover all records. The query keeps a bounded heap and
+returns the selected point numbers in source order via `query.indexes()`.
+Distances use the stored XYZ coordinates. The anchor wins ties, then the
+lower source index. Rows with a NaN coordinate are skipped.
+
+`add` returns optional XYZ bounds for each block. Store them with the exact
+source and range if you plan to query it again. In a fresh query, skip
+blocks with no finite XYZ or where `query.may_match(bounds)` returns false.
+Equal-distance blocks remain eligible. Rebuild bounds after changing the
+file or its point order. The caller is responsible for block coverage and
+cache validity.
+
+When seeking individual records is expensive, pass
+`keep_records=source.meta.layout` to `nearest_points`. After the scan,
+`query.records()` returns a snapshot of the selected records in the same
+order as `query.indexes()`, with their original binary fields intact.
+This mode requires the same field layout in every block and caps
+`limit × stride` at 8 MiB. Omitting the option keeps only point numbers
+and distances. Calling `records()` in that mode raises an error.
 
 ## Compatibility
 

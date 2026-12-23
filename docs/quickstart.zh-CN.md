@@ -165,6 +165,16 @@ Actions 在每次 Native CI 中运行同一检查。
 点值差异和无穷值错误使用从 1 开始的全局点号。NaN 比较位置，统计时单独计数。
 大文件比对每对最多保留 10,000 条差异明细，`--limit 0` 仍统计所有差异。
 
+拿到报告里的原始点号后，可用[独立 MoonBit 近邻示例](../examples/neighbors/README.md)查找空间上最接近的记录。下例分别以第 2、4 点为中心，各取两个点（含中心点）。首次查询分块扫描整份文件，后续查询复用各块的坐标范围。
+
+```sh
+moon -C examples/neighbors build . --target native --release
+app=examples/neighbors/_build/native/release/build/example/neighbors/neighbors.exe
+"$app" testdata/mixed_binary.pcd 2 2 4
+```
+
+若要测量校验、统计和双文件比较的性能，可运行以下命令。
+
 ```sh
 moon build --target native --release
 python3 tools/benchmark_stream.py --mib 100 1024

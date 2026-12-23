@@ -16,6 +16,15 @@ const markChanges = byId('mark-changes');
 const opensWithDiff = document.body.dataset.entry === 'road-diff';
 const opensWithSample = document.body.dataset.entry === 'sample';
 const sparkEdition = typeof MoonPCDSpark !== 'undefined';
+const rangeControls = byId('range-controls');
+const highDetail = byId('range-dense');
+const nearPoint = byId('report-near');
+const nearCount = 8192;
+let regularSize = pointSize.value;
+let detailSize = '3.8';
+const pointNumber = byId('point-number');
+const MiB = 1024 * 1024;
+const headerBytes = 64 * 1024;
 byId('display-controls').open = !opensWithDiff;
 const number = new Intl.NumberFormat('zh-CN');
 const getters = {
@@ -42,7 +51,7 @@ const sparkOption = new Option('原色高斯 · Spark', 'spark');
 if (sparkEdition) {
   sparkOption.disabled = true;
   renderMode.add(sparkOption);
-  byId('preview-limit').textContent = '单文件预览至多 600,000 点／32 MiB 点记录，比较沿用 30,000 点上限。每份输入至多 128 MiB。';
+  byId('preview-limit').textContent = '整文件单独预览最多 60 万点，整文件比较最多 3 万点。分块预览和局部比较支持快速 3 万点、高清 24 万点。';
 }
 
 function updateRendererControls() {
@@ -74,12 +83,67 @@ function canvasFallback() {
   updateRendererControls();
 }
 
-function decode(inputs) {
+// Unlike Blob.arrayBuffer(), a FileReader can cancel slow reads when a new
+// file is opened. This also releases the old request's packed buffer.
+const pendingReads = new Set();
+function readBlock(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      pendingReads.delete(reader);
+      if (reader.result) resolve(reader.result);
+      else reject(reader.error ?? new Error('读取已取消。'));
+    };
+    reader.readAsArrayBuffer(blob);
+    pendingReads.add(reader);
+  });
+}
+
+// The worker plans record-aligned reads and validates the returned records.
+async function readRanges(file, plan, worker) {
+  const { dataOffset, stride, count, ranges } = plan;
+  const packed = new Uint8Array(count * stride);
+  let offset = 0;
+  for (let i = 0; i < ranges.length; i += 8) {
+    if (activeWorker !== worker) return null;
+    const blocks = await Promise.all(ranges.slice(i, i + 8).map(async ([first, length]) => {
+      const start = dataOffset + first * stride;
+      const end = start + length * stride;
+      const buffer = await readBlock(file.slice(start, end));
+      if (buffer.byteLength !== end - start) throw new Error('读取的记录不完整，请重新打开文件。');
+      return new Uint8Array(buffer);
+    }));
+    for (const block of blocks) {
+      packed.set(block, offset);
+      offset += block.byteLength;
+    }
+  }
+  return packed;
+}
+
+function decode(inputs, range, sources, transaction) {
   const workerSource = `const exports = {};
     ${byId('decoder').textContent}
+    let header;
     self.onmessage = ({ data }) => {
+      if (data.prefixes) {
+        const [a, b] = data.prefixes.map((bytes, i) => [new Uint8Array(bytes), data.sizes[i]]);
+        header = { pair: [...a, ...b, data.focus, data.dense] };
+        const plans = [a, b].map(args => exports.range_plan(...args, data.focus, data.dense).info);
+        self.postMessage({ plans });
+        return;
+      }
+      if (data.prefix) {
+        const args = [new Uint8Array(data.prefix), data.size, data.focus];
+        const { info } = exports.range_plan(...args, data.dense);
+        if (!info.full) header = { args, dense: data.dense };
+        self.postMessage({ plan: info });
+        return;
+      }
       const inputs = data.map(buffer => new Uint8Array(buffer));
-      const result = inputs.length === 2 ? exports.diff_preview(...inputs) : exports.${sparkEdition ? 'preview_dense' : 'preview'}(inputs[0]);
+      const result = header?.pair ? exports.range_diff_preview(...header.pair, ...inputs)
+        : header ? exports.range_preview(...header.args, inputs[0], header.dense)
+        : inputs.length === 2 ? exports.diff_preview(...inputs) : exports.${sparkEdition ? 'preview_dense' : 'preview'}(inputs[0]);
       const transfers = new Set([result.bytes, result.before, result.flags].filter(view => view?.byteLength).map(view => view.buffer));
       self.postMessage(result, [...transfers]);
     };`;
@@ -87,17 +151,41 @@ function decode(inputs) {
   try {
     const worker = new Worker(url);
     activeWorker = worker;
-    worker.onmessage = ({ data }) => {
-      worker.terminate();
+    worker.onmessage = async ({ data }) => {
       if (activeWorker !== worker) return;
-      activeWorker = null;
       try {
+        if (data.plans) {
+          for (const [i, plan] of data.plans.entries()) {
+            if (plan.error) throw new Error((i ? '变更后 · ' : '变更前 · ') + plan.error);
+            if (plan.full) throw new Error('报告定位仅支持两份小端 DATA binary 文件。');
+          }
+          const files = [range.review.before, range.file];
+          const chunks = await Promise.all(files.map((file, i) => readRanges(file, data.plans[i], worker)));
+          if (activeWorker !== worker) return;
+          const buffers = chunks.map(bytes => bytes.buffer);
+          worker.postMessage(buffers, buffers);
+          return;
+        }
+        if (data.plan) {
+          if (data.plan.error) throw new Error(data.plan.error);
+          const { file } = range;
+          const records = data.plan.full ? await readFile(file) : await readRanges(file, data.plan, worker);
+          if (activeWorker !== worker) return;
+          if (data.plan.full) range = null;
+          worker.postMessage([records.buffer], [records.buffer]);
+          return;
+        }
         if (data.info.error) throw new Error(data.info.error);
-        loadScene(data);
+        if (range?.review) verifyDetail(range.review, range.focus, data);
+        loadScene(data, range);
+        editor.opened(pendingName, sources, transaction);
         if (request === 1 && opensWithDiff) inspectChange();
       } catch (error) {
+        if (activeWorker !== worker) return;
         report(error.message);
       }
+      worker.terminate();
+      activeWorker = null;
     };
     worker.onerror = () => {
       worker.terminate();
@@ -106,37 +194,96 @@ function decode(inputs) {
       report('浏览器解码失败，文件可能超过可用内存。');
     };
     const transfers = inputs.map(bytes => bytes.buffer);
-    worker.postMessage(transfers, transfers);
+    const message = range?.review ? {
+      prefixes: transfers, sizes: [range.review.before.size, range.file.size], focus: range.focus, dense: range.dense,
+    } : range ? { prefix: transfers[0], size: range.file.size, focus: range.focus, dense: range.dense } : transfers;
+    worker.postMessage(message, transfers);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
 
 let pendingName = '';
-async function openCloud(name, ...reads) {
+function setRangeBusy(busy) {
+  for (const control of rangeControls.elements) control.disabled = busy;
+  editor.setBusy(busy);
+}
+
+async function openCloud(name, sources, focus = -1, dense = false, review = null, transaction = null) {
+  if (!transaction && !editor.allowOpen(sources)) return;
   const id = ++request;
   activeWorker?.terminate();
   activeWorker = null;
+  spatialReview.resetControls();
+  for (const reader of pendingReads) reader.abort();
   pendingName = name;
+  setRangeBusy(true);
   byId('notice').hidden = true;
-  byId('summary').textContent = reads.length === 2 ? '正在读取并比较两份点云…' : '正在读取并校验点云…';
+  const file = sources.at(-1);
+  const range = review || (sources.length === 1 && file instanceof File && file.size > 64 * MiB)
+    ? { file, focus, dense, review } : null;
+  byId('summary').textContent = review ? '正在核对两份点云的局部记录…'
+    : sources.length === 2 ? '正在读取并比较两份点云…'
+    : range ? '正在读取文件头和预览记录…' : '正在读取并校验点云…';
   try {
-    const inputs = await Promise.all(reads.map(read => read()));
-    if (id === request) decode(inputs);
+    if (review && sources.some(source => source.name !== review.path.split(/[\\/]/).at(-1))) {
+      throw new Error('文件名与报告路径不符，请选择对应的两份同名文件。');
+    }
+    const inputs = range ? await Promise.all(sources.map(async source =>
+      new Uint8Array(await source.slice(0, headerBytes).arrayBuffer())))
+      : await Promise.all(sources.map(source => source instanceof File ? readFile(source) : embedded(source)));
+    if (id === request) decode(inputs, range, sources, transaction);
   } catch (error) {
     if (id === request) report(error.message);
   }
 }
 
 function report(reason) {
+  highDetail.checked = Boolean(scene?.range?.dense);
+  if (scene?.range?.review) byId('report-jump').value = String(scene.range.review.index);
+  if (scene?.range) {
+    const [index] = selected;
+    const original = selected.size === 1 ? scene.info.indexes[index] : scene.range.focus;
+    pointNumber.value = original >= 0 ? String(original + 1) : '';
+  }
+  setRangeBusy(false);
   const notice = byId('notice');
   notice.textContent = `${pendingName} · ${reason}`;
   notice.hidden = false;
+  // A failed open leaves the previous source available for further queries.
+  if (scene) pendingName = byId('source').textContent;
   byId('summary').textContent = scene?.summary ?? '未载入点云';
 }
 
 function readValue(data, stride, i, field, component = 0) {
   return data[getters[field.type]](i * stride + field.offset + component * field.size, true);
+}
+
+// The CLI prints floats as round-trippable doubles, including widened F32.
+// Match the decoded numbers without rounding the report down to F32.
+function matchesLabel(label, value, type) {
+  if (!type.startsWith('F')) return label === String(value);
+  if (label === 'nan') return Number.isNaN(value);
+  if (value === 0) return /^-?0(?:\.0+)?$/.test(label) && Object.is(Number(label), value);
+  return /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(label) &&
+    Number.isFinite(value) && Object.is(Number(label), value);
+}
+
+function verifyDetail({ details, index }, focus, { info, bytes, before, flags }) {
+  if (index === -1) return; // manual jump outside the report
+  const { point, field, component, expected, actual } = details[index];
+  const i = info.indexes.indexOf(focus);
+  const left = info.beforeFields.find(f => f.name === field);
+  const right = info.fields.find(f => f.name === field);
+  if (i < 0 || point !== focus + 1 || !left || !right || component >= left.count) {
+    throw new Error('报告中的点号、字段或分量与所选文件不符。');
+  }
+  const value = (block, f) => readValue(new DataView(block.buffer, block.byteOffset, block.byteLength),
+    info.stride, i, f, component);
+  if (!flags[i * info.stride + left.offset + component * left.size] ||
+      !matchesLabel(expected, value(before, left), left.type) || !matchesLabel(actual, value(bytes, right), right.type)) {
+    throw new Error(`第 ${point} 点的 ${field}[${component}] 与报告不符，请检查文件版本、前后顺序和点序。`);
+  }
 }
 
 function originalColor(fields) {
@@ -153,7 +300,64 @@ function originalColor(fields) {
   return null;
 }
 
-function loadScene({ info, bytes, before, flags }) {
+function showRange(range, bytes) {
+  spatialReview.resetControls();
+  byId('dense-label').hidden = Boolean(range?.spatial);
+  highDetail.checked = Boolean(range?.dense);
+  pointSize.value = range?.dense ? detailSize : regularSize;
+  byId('size-label').value = pointSize.value;
+  rangeControls.hidden = !range;
+  byId('report-review').hidden = !range?.review;
+  if (!range?.review) {
+    byId('report-jump').replaceChildren();
+    byId('report-status').textContent = '';
+  }
+  if (!range) {
+    pointNumber.value = '';
+    return;
+  }
+  const { info } = scene;
+  const { focus, file, review } = range;
+  const local = focus >= 0;
+  byId('range-mode').textContent = range.spatial ? '全文件近邻' : review ? '局部比较' : local ? '按点序查看' : '分块概览';
+  byId('show-overview').hidden = !local;
+  byId('show-overview').textContent = review ? '仅看变更后' : '返回概览';
+  pointNumber.placeholder = `1 – ${number.format(info.points)}`;
+  pointNumber.value = local ? String(focus + 1) : '';
+  const span = local ? `第 ${number.format(info.indexes[0] + 1)}–${number.format(info.indexes.at(-1) + 1)} 点`
+    : `跨 ${info.ranges.length} 段抽样`;
+  const amount = n => n >= 1024 * MiB ? `${(n / (1024 * MiB)).toFixed(2)} GiB` : `${(n / MiB).toFixed(2)} MiB`;
+  const read = Math.min(headerBytes, file.size) + bytes;
+  if (review) {
+    const { details, index, before } = review;
+    const jump = byId('report-jump');
+    const options = details.map((item, n) => new Option(detailLabel(item), String(n)));
+    if (index < 0) options.unshift(new Option('手动定位', '-1'));
+    jump.replaceChildren(...options);
+    jump.value = String(index);
+    const entry = details[index];
+    byId('report-status').textContent = entry
+      ? `已核对第 ${number.format(entry.point)} 点 · ${entry.field}${info.fields.find(f => f.name === entry.field).count > 1 ? '[' + entry.component + ']' : ''}　${entry.expected} → ${entry.actual}`
+      : '手动定位，未核对报告明细。';
+    if (range.spatial) {
+      const { cached, visited, blocks, headerBytes, scanBytes, gatherBytes, ms } = range.spatial;
+      byId('range-status').textContent = `最近 ${number.format(info.count)} 点（含定位点） · ${(ms / 1000).toFixed(2)} 秒\n` +
+        `${cached ? '复用索引' : '建立索引'} · 读取 ${visited} / ${blocks} 块\n` +
+        `本次合计读取 ${amount(headerBytes + scanBytes + gatherBytes)}\n仅比较邻域内记录，未全量比对两份文件。`;
+      return;
+    }
+    const totalRead = read + Math.min(headerBytes, before.size) + bytes;
+    byId('range-status').textContent = `${span}\n两份合计读取 ${amount(totalRead)} / ${amount(file.size + before.size)}\n` +
+      '仅比较点序相邻的记录。未核验整文件身份和其余点。';
+    return;
+  }
+  byId('range-status').textContent = `${span}\n读取 ${amount(read)} / ${amount(file.size)}\n` +
+    '仅校验文件头、文件长度与本次预览记录。' + (scene.points.length ? '' : '本次没有可绘制的坐标，可按点号查看原始记录。');
+}
+
+function loadScene({ info, bytes, before, flags }, range) {
+  const previousField = range && scene?.range?.file === range.file ? fields.value : null;
+  const previousView = previousField !== null && scene.range.focus === range.focus ? view : null;
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const xyz = ['x', 'y', 'z'].map(axis => info.fields.find(field => field.name === axis));
   const beforeData = info.compared ? new DataView(before.buffer, before.byteOffset, before.byteLength) : null;
@@ -175,7 +379,7 @@ function loadScene({ info, bytes, before, flags }) {
     }
     points.push({ i, coord, changed, fallback, shade: '', sx: 0, sy: 0, depth: 0 });
   }
-  if (!points.length && info.compared === undefined) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
+  if (!points.length && !range && info.compared === undefined) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
   let box = [];
   if (points.length) {
     magnitude ||= 1;
@@ -187,17 +391,30 @@ function loadScene({ info, bytes, before, flags }) {
     }
     box = min.map((value, axis) => [normalize(value, axis), normalize(max[axis], axis)]);
   }
-  const summary = `${number.format(info.points)} 点 · ${info.width} × ${info.height} · ` +
-    `${info.count < info.points ? `采样 ${number.format(info.count)} · ` : ''}` +
+  const mode = !range ? `${info.width} × ${info.height}` : range.spatial ? '全文件近邻' : range.review ? 'binary 局部比较'
+    : range.focus < 0 ? 'binary 分块概览' : 'binary 局部预览';
+  const summary = `${number.format(info.points)} 点 · ${mode} · ` +
+    `${!range?.spatial && info.count < info.points ? `${range?.focus >= 0 ? '连续读取' : '采样'} ${number.format(info.count)} · ` : ''}` +
     `显示 ${number.format(points.length)}${points.length < info.count ? ` · 跳过 ${number.format(info.count - points.length)}` : ''}`;
   const rgb = originalColor(info.fields);
   const beforeRGB = info.compared ? originalColor(info.beforeFields) : null;
   sparkRenderer?.clear();
-  scene = { info, data, beforeData, flags, points, box, summary, rgb, beforeRGB, components: [] };
+  gesture = null;
+  scene = { info, data, beforeData, flags, points, box, summary, rgb, beforeRGB, range, components: [] };
+  if (range?.review) {
+    const anchor = points.find(p => info.indexes[p.i] === range.focus);
+    byId('near-label').hidden = !anchor || points.length <= nearCount;
+    if (!previousField || byId('near-label').hidden) nearPoint.checked = false;
+    scene.window = { anchor, points, box, summary };
+    if (nearPoint.checked) frameWindow();
+  }
   byId('source').textContent = pendingName;
   byId('source').title = pendingName;
-  byId('summary').textContent = summary;
-  showDiff(info, points);
+  byId('summary').textContent = scene.summary;
+  byId('notice').hidden = true;
+  setRangeBusy(false);
+  showRange(range, bytes.byteLength);
+  showDiff(info, scene.points);
   const options = [];
   for (const field of info.fields) {
     for (let component = 0; component < field.count; component++) {
@@ -213,10 +430,70 @@ function loadScene({ info, bytes, before, flags }) {
   const intensity = scene.components.findIndex(({ label }) => label.toLowerCase() === 'intensity');
   fields.value = String(pendingName === '设备近景' && intensity >= 0 ? intensity : preferred >= 0 ? preferred : intensity >= 0 ? intensity : 0);
   if (rgb) fields.value = 'rgb';
+  if (previousField !== null) fields.value = previousField;
+  if (range?.review && range.review.index >= 0) {
+    const item = range.review.details[range.review.index];
+    fields.value = String(scene.components.findIndex(c => c.field.name === item.field && c.component === item.component));
+  }
   colorSide.value = 'after';
   reset();
+  if (previousView && !range?.review) view = previousView;
+  if (range?.focus >= 0) {
+    selected.add(info.indexes.indexOf(range.focus));
+    showSelection();
+  }
   recolor();
 }
+
+// Restrict the drawing to the nearest loaded points. Keep the compared
+// records, original indexes and change counts for the whole window intact.
+function frameWindow() {
+  const { anchor, points, box, summary } = scene.window;
+  if (!nearPoint.checked) {
+    Object.assign(scene, { points, box, summary });
+    return;
+  }
+  // Display coordinates have one isotropic scale. Resolve ties in source
+  // order, always keeping the exact anchor even for coincident returns.
+  const distances = new Float64Array(points.length);
+  for (const [j, p] of points.entries()) {
+    const [x, y, z] = p.coord;
+    distances[j] = Math.hypot(x - anchor.coord[0], y - anchor.coord[1], z - anchor.coord[2]);
+  }
+  const radius = distances.slice().sort()[nearCount - 1];
+  let ties = nearCount;
+  for (const d of distances) if (d < radius) ties--;
+  if (radius === 0) ties--; // reserve the anchor
+  const extent = [[0, 0], [0, 0], [0, 0]];
+  const nearby = [];
+  for (const [j, p] of points.entries()) {
+    const d = distances[j];
+    if (d > radius) continue;
+    if (d === radius && p !== anchor) {
+      if (!ties) continue;
+      ties--;
+    }
+    const coord = p.coord.map((v, axis) => (v - anchor.coord[axis]) / (radius || 1));
+    for (const [axis, v] of coord.entries()) {
+      extent[axis][0] = Math.min(extent[axis][0], v);
+      extent[axis][1] = Math.max(extent[axis][1], v);
+    }
+    nearby.push({ ...p, coord });
+  }
+  scene.points = nearby;
+  scene.box = extent;
+  scene.summary = `当前区间 ${number.format(scene.info.count)} 点 · 聚焦第 ${number.format(scene.range.focus + 1)} 点 · 显示最近 ${number.format(nearby.length)} 点`;
+}
+
+nearPoint.addEventListener('change', () => {
+  frameWindow();
+  byId('summary').textContent = scene.summary;
+  showDiff(scene.info, scene.points);
+  reset();
+  selected.add(scene.window.anchor.i);
+  showSelection();
+  recolor();
+});
 
 function showDiff(info, points) {
   byId('diff-panel').hidden = info.compared === undefined;
@@ -231,7 +508,8 @@ function showDiff(info, points) {
     visible.textContent = '当前显示变更后文件。';
     return;
   }
-  total.textContent = `${number.format(info.changedPoints)} 个变化点 · ${number.format(info.changedComponents)} 个变化分量`;
+  total.textContent = (scene.range?.spatial ? '当前邻域 · ' : scene.range?.review ? '当前区间 · ' : '') +
+    `${number.format(info.changedPoints)} 个变化点 · ${number.format(info.changedComponents)} 个变化分量`;
   const highlighted = points.filter(point => point.changed).length;
   inspect.hidden = highlighted === 0;
   const marking = markChanges.checked && highlighted > 0;
@@ -426,14 +704,32 @@ function draw() {
   }
   if (renderMode.value === 'raw') drawCanvasPoints(size);
   if (selected.size) {
+    context.save();
     context.strokeStyle = '#edf9a8';
     for (const point of scene.points) {
       if (!selected.has(point.i)) continue;
       const radius = selected.size === 1 ? size + 6 : size;
       context.beginPath();
       context.arc(point.sx, point.sy, radius, 0, 2 * Math.PI);
+      if (scene.range && selected.size === 1) {
+        const label = `#${number.format(scene.info.indexes[point.i] + 1)}`;
+        context.font = 'bold 12px monospace';
+        const w = context.measureText(label).width + 16;
+        const x = point.sx + radius + 8 + w < width ? point.sx + radius + 8 : point.sx - radius - 8 - w;
+        const y = Math.max(4, Math.min(height - 26, point.sy - 11));
+        context.fillStyle = '#101519ec';
+        context.fillRect(x, y, w, 22);
+        context.fillStyle = '#edf9a8';
+        context.fillText(label, x + 8, y + 15);
+        context.strokeStyle = '#101519';
+        context.lineWidth = 4;
+        context.stroke();
+        context.strokeStyle = '#edf9a8';
+        context.lineWidth = 2;
+      }
       context.stroke();
     }
+    context.restore();
   }
   if (gesture?.box && gesture.moved) {
     const { startX, startY, x, y } = gesture;
@@ -468,6 +764,7 @@ function showChanges(i, scene) {
 }
 
 function showSelection() {
+  editor.refresh();
   const status = byId('selection');
   const values = byId('values');
   values.replaceChildren();
@@ -481,9 +778,12 @@ function showSelection() {
   const [i] = selected;
   const { info, data } = scene;
   const original = info.indexes?.[i] ?? Math.floor((2 * i + 1) * info.points / (2 * info.count));
-  const note = !info.compared ? '原文件顺序' : info.changed[i] ? '变化点' : '无字段变化';
+  if (scene.range) pointNumber.value = String(original + 1);
+  const note = !info.compared ? '当前文件顺序' : info.changed[i] ? '变化点' : '无字段变化';
   const fallback = info.changed?.[i] && scene.points.find(point => point.i === i)?.fallback;
-  status.textContent = `第 ${number.format(original + 1)} 点 · ${note}${fallback ? ' · 使用变更前坐标' : ''}`;
+  const missing = scene.range && !scene.points.some(point => point.i === i);
+  status.textContent = `第 ${number.format(original + 1)} 点 · ${note}` +
+    (missing ? ' · XYZ 含 NaN，无法绘制' : fallback ? ' · 使用变更前坐标' : '');
   showChanges(i, scene);
   for (const field of info.fields) {
     const row = document.createElement('div');
@@ -557,21 +857,22 @@ function inspectChange() {
   byId('selection').textContent = '请旋转或缩小视图，露出变化点后再选取。';
 }
 
-function select(x, y, box) {
+function select(x, y, box, mode) {
   if (!scene) return;
   syncFrame();
-  selected.clear();
+  if (mode === 'replace') selected.clear();
+  const mark = i => mode === 'remove' ? selected.delete(i) : selected.add(i);
   if (box) {
     const [left, right] = [Math.min(x, box.startX), Math.max(x, box.startX)];
     const [top, bottom] = [Math.min(y, box.startY), Math.max(y, box.startY)];
     const project = projection(canvas.clientWidth, canvas.clientHeight);
     for (const p of scene.points) {
       if (renderMode.value === 'spark') project(p.coord, p);
-      if (p.sx >= left && p.sx <= right && p.sy >= top && p.sy <= bottom) selected.add(p.i);
+      if (p.sx >= left && p.sx <= right && p.sy >= top && p.sy <= bottom) mark(p.i);
     }
   } else {
     const hit = pickPoint(x, y);
-    if (hit !== null) selected.add(hit);
+    if (hit !== null) mark(hit);
   }
   showSelection();
   schedule();
@@ -579,6 +880,19 @@ function select(x, y, box) {
 
 function reset() {
   view = { ...initialView };
+  if (scene?.range && canvas.clientWidth && canvas.clientHeight) {
+    // Leave room for the selected point even on tilted, nearly planar clouds.
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const project = projection(w, h);
+    let edge = 1;
+    const pixel = {};
+    for (const point of scene.points) {
+      project(point.coord, pixel);
+      edge = Math.max(edge, Math.abs(pixel.sx - w * .5) / (w * .46),
+        Math.abs(pixel.sy - h * .48) / (h * .43));
+    }
+    view.zoom /= edge;
+  }
   selected.clear();
   showSelection();
   schedule();
@@ -599,6 +913,7 @@ canvas.addEventListener('pointerdown', event => {
   if (gesture || event.button !== 0) return;
   const { offsetX: x, offsetY: y } = event;
   gesture = { id: event.pointerId, x, y, startX: x, startY: y, moved: false,
+    mode: event.altKey ? 'remove' : event.shiftKey ? 'add' : byId('edit-mode').value,
     box: boxButton.getAttribute('aria-pressed') === 'true' };
   canvas.setPointerCapture(event.pointerId);
 });
@@ -617,7 +932,7 @@ canvas.addEventListener('pointerup', event => {
   if (gesture?.id !== event.pointerId) return;
   const last = gesture;
   gesture = null;
-  if (!last.moved || last.box) select(event.offsetX, event.offsetY, last.moved ? last : null);
+  if (!last.moved || last.box) select(event.offsetX, event.offsetY, last.moved ? last : null, last.mode);
   schedule();
 });
 canvas.addEventListener('lostpointercapture', () => { gesture = null; schedule(); });
@@ -663,17 +978,63 @@ sparkEdl.addEventListener('input', () => {
 });
 surfaceLight.addEventListener('change', schedule);
 surfels.addEventListener('change', schedule);
-pointSize.addEventListener('input', () => { byId('size-label').value = pointSize.value; schedule(); });
+pointSize.addEventListener('input', () => {
+  if (scene?.range?.dense) detailSize = pointSize.value;
+  else regularSize = pointSize.value;
+  byId('size-label').value = pointSize.value;
+  schedule();
+});
 byId('open').addEventListener('click', () => byId('file').click());
 async function readFile(file) {
-  if (file.size > 128 * 1024 * 1024) throw new Error(`${file.name} 超过 128 MiB 预览上限。`);
-  return new Uint8Array(await file.arrayBuffer());
+  if (file.size > 128 * MiB) throw new Error(`${file.name} 超过 128 MiB 整文件上限。大文件请单独打开小端 binary 或使用命令行 diff。`);
+  return new Uint8Array(await readBlock(file));
 }
 
 byId('file').addEventListener('change', event => {
   const [file] = event.target.files;
-  if (file) openCloud(file.name, () => readFile(file));
+  if (file) openCloud(file.name, [file]);
   event.target.value = '';
+});
+
+function jumpTo(focus, index, dense) {
+  const { file, review } = scene.range;
+  if (review) {
+    openCloud(review.path, [review.before, file], focus, dense, { ...review, index });
+  } else {
+    openCloud(file.name, [file], focus, dense);
+  }
+}
+
+highDetail.addEventListener('change', () => {
+  jumpTo(scene.range.focus, scene.range.review?.index, highDetail.checked);
+});
+
+byId('report-jump').addEventListener('change', event => {
+  const index = Number(event.target.value);
+  const { review, dense } = scene.range;
+  if (index >= 0) jumpTo(review.details[index].point - 1, index, dense);
+});
+
+rangeControls.addEventListener('submit', event => {
+  event.preventDefault();
+  if (!scene?.range || pointNumber.disabled) return;
+  const value = pointNumber.value.trim();
+  const point = Number(value);
+  if (!/^\d+$/.test(value) || point < 1 || point > scene.info.points) {
+    const notice = byId('notice');
+    notice.textContent = `请输入 1 到 ${number.format(scene.info.points)} 之间的整数点号。`;
+    notice.hidden = false;
+    pointNumber.focus();
+    return;
+  }
+  const { review, dense } = scene.range;
+  const index = review?.details.findIndex(item => item.point === point);
+  jumpTo(point - 1, index, dense);
+});
+
+byId('show-overview').addEventListener('click', () => {
+  const file = scene?.range?.file;
+  if (file) openCloud(file.name, [file], -1, scene.range.dense);
 });
 
 function embedded(id) {
@@ -681,22 +1042,128 @@ function embedded(id) {
 }
 
 function demo() {
-  openCloud('合成道路', () => embedded('demo-data'));
+  openCloud('合成道路', ['demo-data']);
 }
 
 const pairDialog = byId('pair-dialog');
+const reportFile = byId('report-file');
+const reportDetail = byId('report-detail');
+const reportHint = byId('report-hint');
+const defaultHint = reportHint.textContent;
+const startPair = byId('start-pair');
+let entries = [];
+
+function detailLabel(item) {
+  return `第 ${number.format(item.point)} 点 · ${item.field}[${item.component}] · ${item.expected} → ${item.actual}`;
+}
+
+function reportEntries(text) {
+  const result = [];
+  let lineNumber = 0;
+  for (const line of text.split('\n')) {
+    lineNumber++;
+    if (!line.trim()) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      throw new Error(`报告第 ${lineNumber} 行不是有效的 JSON。`);
+    }
+    if (row?.type !== 'file' || row.status !== 'different' || row.points_compared !== true) continue;
+    if (typeof row.path !== 'string' || !row.path || !Array.isArray(row.details)) {
+      throw new Error(`报告第 ${lineNumber} 行缺少路径或差异明细。`);
+    }
+    if (row.path.length > 4096) throw new Error(`报告第 ${lineNumber} 行的路径过长。`);
+    for (const d of row.details) {
+      if (d?.kind !== 'component') continue;
+      if (!Number.isInteger(d.point) || d.point < 1 || d.point > 2147483647 ||
+          !Number.isSafeInteger(d.component) || d.component < 0 || typeof d.field !== 'string' ||
+          !d.field || d.field.length > 128 || typeof d.expected !== 'string' || d.expected.length > 64 ||
+          typeof d.actual !== 'string' || d.actual.length > 64) {
+        throw new Error(`报告第 ${lineNumber} 行的点号、字段或数值格式有误。`);
+      }
+      if (result.length >= 4096) throw new Error('明细超过 4,096 条，请只保留需要复查的文件行。');
+      result.push({ path: row.path, detail: d });
+    }
+  }
+  if (!result.length) throw new Error('没有可定位的字段差异，请检查 diff-dir --jsonl 的输出及 --limit。');
+  return result;
+}
+
+function clearReport() {
+  reportFile.value = '';
+  entries = [];
+  reportDetail.replaceChildren();
+  reportDetail.hidden = reportDetail.labels[0].hidden = byId('clear-report').hidden = true;
+  reportHint.textContent = defaultHint;
+  reportHint.classList.remove('invalid');
+  startPair.textContent = '开始比较';
+  startPair.disabled = false;
+}
+
+byId('clear-report').addEventListener('click', clearReport);
+function showReportPath() {
+  const { path } = entries[reportDetail.selectedIndex];
+  reportHint.textContent = `共 ${entries.length} 条明细。当前文件为 ${path}。只复查原点号附近的连续记录。`;
+}
+reportDetail.addEventListener('change', showReportPath);
+reportFile.addEventListener('change', async () => {
+  const [file] = reportFile.files;
+  if (!file) return clearReport();
+  entries = [];
+  reportDetail.hidden = reportDetail.labels[0].hidden = true;
+  startPair.disabled = true;
+  startPair.textContent = '核对并定位';
+  byId('clear-report').hidden = false;
+  reportHint.classList.remove('invalid');
+  reportHint.textContent = '正在读取报告…';
+  try {
+    if (file.size > 4 * MiB) throw new Error('报告超过 4 MiB，请只保留要复查的文件行。');
+    const text = await file.text();
+    if (file !== reportFile.files[0]) return;
+    entries = reportEntries(text);
+    const options = document.createDocumentFragment();
+    let group;
+    for (const [i, { path, detail }] of entries.entries()) {
+      if (!group || group.label !== path) {
+        group = document.createElement('optgroup');
+        group.label = path;
+        options.append(group);
+      }
+      group.append(new Option(detailLabel(detail), String(i)));
+    }
+    reportDetail.replaceChildren(options);
+    reportDetail.hidden = reportDetail.labels[0].hidden = false;
+    showReportPath();
+    startPair.disabled = false;
+  } catch (error) {
+    if (file !== reportFile.files[0]) return;
+    reportHint.textContent = error.message;
+    reportHint.classList.add('invalid');
+  }
+});
+
 byId('compare').addEventListener('click', () => pairDialog.showModal());
 byId('cancel-pair').addEventListener('click', () => pairDialog.close());
 byId('pair-form').addEventListener('submit', event => {
   event.preventDefault();
   const [before] = byId('before-file').files;
   const [after] = byId('after-file').files;
+  if (startPair.disabled) return;
+  const entry = entries[reportDetail.selectedIndex];
+  const details = entry && entries.filter(e => e.path === entry.path).map(e => e.detail);
   pairDialog.close();
   event.currentTarget.reset();
-  openCloud(`${before.name} → ${after.name}`, () => readFile(before), () => readFile(after));
+  clearReport();
+  if (entry) {
+    const review = { before, path: entry.path, details, index: details.indexOf(entry.detail) };
+    openCloud(entry.path, [before, after], entry.detail.point - 1, false, review);
+    return;
+  }
+  openCloud(`${before.name} → ${after.name}`, [before, after]);
 });
 function demoDiff() {
-  openCloud('合成道路 · 变更前 → 变更后', () => embedded('demo-data'), () => embedded('demo-after-data'));
+  openCloud('合成道路 · 变更前 → 变更后', ['demo-data', 'demo-after-data']);
 }
 
 byId('demo-diff').addEventListener('click', () => {
@@ -705,9 +1172,9 @@ byId('demo-diff').addEventListener('click', () => {
 });
 byId('inspect-change').addEventListener('click', inspectChange);
 byId('demo').addEventListener('click', demo);
-byId('dense-demo').addEventListener('click', () => openCloud('设备近景', () => embedded('dense-demo-data')));
+byId('dense-demo').addEventListener('click', () => openCloud('设备近景', ['dense-demo-data']));
 function sample() {
-  openCloud(byId('sample-data').dataset.label, () => embedded('sample-data'));
+  openCloud(byId('sample-data').dataset.label, ['sample-data']);
 }
 if (opensWithSample) {
   byId('color-demo').hidden = false;
@@ -719,6 +1186,8 @@ try {
   depthRenderer = null;
 }
 if (!depthRenderer) canvasFallback();
+const editor = createPointEditor();
+const spatialReview = createSpatialReview();
 new ResizeObserver(schedule).observe(canvas);
 if (opensWithDiff) demoDiff();
 else if (opensWithSample) sample();
