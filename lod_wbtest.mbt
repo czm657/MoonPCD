@@ -68,3 +68,25 @@ test "LOD validates source order and declared extent" {
   }
   assert_true(outside)
 }
+
+///|
+test "LOD cache collisions and a depth change keep first records across blocks" {
+  // Before collapse, x=0 and x=8 share a cache slot. After collapse,
+  // x=2 has the same key as the earlier x=1 but belongs to a new voxel.
+  let cloud = decode(
+    b"VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nWIDTH 8\nHEIGHT 1\nPOINTS 8\nDATA ascii\n1 0 0\n0 0 0\n4 0 0\n5 0 0\n8 0 0\n2 0 0\n3 0 0\n8 0 0\n",
+  )
+  let bytes = encode(cloud, Binary)
+  let file = binary_file(parse_stream_header(bytes), bytes.length().to_int64())
+  let split = file.data_offset + 5 * file.meta.layout.stride
+  let index = lod_builder(
+    file.meta.layout,
+    { min: (0.0, 0.0, 0.0), max: (1024.0, 0.0, 0.0), },
+    4,
+  )
+  index.add(file.range(0, 5).validate(bytes[file.data_offset:split]))
+  index.add(file.range(5, 3).validate(bytes[split:]))
+  let tree = index.finish(8)
+  assert_eq(tree.depth, 9)
+  @debug.assert_eq(tree.view(4, _ => 1.0).indexes, [0, 2, 4, 5])
+}

@@ -18,6 +18,8 @@ function installReadAudit(limit) {
   let total = 0;
   let heldRead;
   let workerMessages = 0;
+  const workers = new WeakSet();
+  window.decoderCount = 0;
   window.takeLargePreviewReads = () => {
     total = 0;
     return reads.splice(0);
@@ -42,6 +44,10 @@ function installReadAudit(limit) {
   const postMessage = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (...args) {
     workerMessages++;
+    if (!workers.has(this) && (args[0]?.prefix || Array.isArray(args[0]))) {
+      workers.add(this);
+      window.decoderCount++;
+    }
     return postMessage.apply(this, args);
   };
 
@@ -276,10 +282,13 @@ async function checkGiB(page) {
   await locate(page, cloud, middle, reads);
   await locate(page, cloud, last, reads);
   await rejectPoint(page, cloud.points + 1);
+  assert.equal(await page.evaluate(() => window.decoderCount), 1,
+    'The demo, overview and rapid point jumps should share one decoder');
   const camera = await page.evaluate(() => ({ ...view }));
   const dense = page.locator('#range-dense');
   await dense.check();
   await page.waitForFunction(() => scene.info.count === 240000 && scene.range.dense);
+  assert.equal(await page.evaluate(() => idleDecoder === null), true, 'Release dense decoder');
   const detailReads = await readsWithinBudget(page, 'Dense original records');
   assert.ok(readsPoint(detailReads, cloud, last.index));
   assert.equal(await page.locator('#size').inputValue(), '3.8');
@@ -307,6 +316,7 @@ async function checkValidation(page) {
   const reads = await readsWithinBudget(page, 'Open 96 MiB point data');
   await rejectFile(page, { name: 'large-short.pcd', tiles, sizeDelta: -1 },
     /TruncatedPayload|截断|偏短|不足/i, medium.name);
+  assert.equal(await page.evaluate(() => idleDecoder === null), true, 'Discard failed decoder');
   await rejectFile(page, { name: 'large-extra.pcd', tiles, sizeDelta: 1 },
     /TrailingData|多余|尾随|偏长/i, medium.name);
   await rejectFile(page, { name: 'large-type.pcd', tiles, invalidType: true }, /TYPE|字段类型/i, medium.name);
@@ -395,7 +405,10 @@ async function run() {
     await checkGiB(page);
     await checkValidation(page);
     await checkReadOrdering(page);
+    const decoders = await page.evaluate(() => window.decoderCount);
     await checkSmallRecovery(page);
+    assert.equal(await page.evaluate(() => window.decoderCount), decoders,
+      'A new ASCII file must decode on the same worker without stale range metadata');
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, []);
     console.log('Offline large PCD: 1 GiB and 96 MiB, bounded reads, original point numbers and values, malformed input, request switching, and small-file recovery');

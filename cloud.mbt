@@ -127,6 +127,19 @@ fn validate_binary_size(
 }
 
 ///|
+// Check the high byte first for both IEEE formats. Test raw words to
+// distinguish infinities from NaNs without rewriting their payloads.
+fn binary_infinite(bytes : BytesView, pos : Int32, width : Int32) -> Bool {
+  if (bytes[pos + width - 1].to_int() & 0x7f) != 0x7f {
+    false
+  } else if width == 4 {
+    (word(bytes, pos) & 0x7fffffff) == 0x7f800000
+  } else {
+    (word(bytes, pos + 4) & 0x7fffffff) == 0x7ff00000 && word(bytes, pos) == 0
+  }
+}
+
+///|
 fn validate_binary_values(
   layout : Layout,
   bytes : BytesView,
@@ -139,24 +152,19 @@ fn validate_binary_values(
       continue
     }
     let width = f.scalar.size()
-    let single = f.scalar == F32
+    // Scalar fields (including XYZ) need just one strided pass.
+    if f.count == 1 {
+      for p in 0..<points {
+        if binary_infinite(bytes, p * layout.stride + f.offset, width) {
+          raise Invalid("point \{first_point+p+1} \{f.name}[0]: infinity")
+        }
+      }
+      continue
+    }
     for p in 0..<points {
       for k in 0..<f.count {
         let pos = p * layout.stride + f.offset + k * width
-        // Both IEEE formats require the seven highest exponent bits to
-        // be set. Most finite values need only this one byte checked.
-        if (bytes[pos + width - 1].to_int() & 0x7f) != 0x7f {
-          continue
-        }
-        // IEEE 754 infinities have an all-ones exponent and zero fraction.
-        // Test the raw words directly; NaN payloads must remain untouched.
-        let infinite = if single {
-          (word(bytes, pos) & 0x7fffffff) == 0x7f800000
-        } else {
-          (word(bytes, pos + 4) & 0x7fffffff) == 0x7ff00000 &&
-          word(bytes, pos) == 0
-        }
-        if infinite {
+        if binary_infinite(bytes, pos, width) {
           raise Invalid("point \{first_point+p+1} \{f.name}[\{k}]: infinity")
         }
       }

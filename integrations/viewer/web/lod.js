@@ -155,7 +155,7 @@ function lodRefineScreen(camera, info, result, reader) {
     if (!occupied[fine]++) density[coarse]++;
     tiles[i] = coarse;
   }
-  return { place, visible, pixel, cell, tile, occupied, density, tiles, scoreBounds: lodScore(camera, true) };
+  return { place, visible, pixel, cell, cellCols, tile, occupied, density, tiles, scoreBounds: lodScore(camera, true) };
 }
 
 // Prefer windows covering different visible tiles, using both tree
@@ -224,8 +224,11 @@ function lodBalancedSelection(candidates, cells, available, added, screen) {
   if (available === added) return candidates.subarray(0, available);
   const ranks = new Uint8Array(available), counts = new Uint32Array(256);
   for (let i = 0; i < available; i++) {
-    const occupancy = screen.occupied[cells[i]]++;
-    const rank = Math.min(255, occupancy);
+    // With fewer points than empty cells, take alternating cells on each
+    // scanline first. Flip parity each row, including on odd-width grids.
+    const cell = cells[i], occupancy = screen.occupied[cell]++;
+    const rank = occupancy ? Math.min(255, occupancy + 1)
+      : (cell + (screen.cellCols % 2 ? 0 : Math.floor(cell / screen.cellCols))) & 1;
     ranks[i] = rank;
     counts[rank]++;
   }
@@ -246,7 +249,7 @@ function lodBalancedSelection(candidates, cells, available, added, screen) {
 
 // Windows are sorted, disjoint and record-aligned. Only the requested
 // rows get temporary storage, even when the file has billions of points.
-function refineLodView(windows, info, result, limit, reader, screen, dispersed = null) {
+function lodCandidates(windows, info, result, reader, screen, dispersed) {
   const { stride } = info;
   const base = result.info.indexes;
   const { place, pixel, visible, cell } = screen;
@@ -281,11 +284,18 @@ function refineLodView(windows, info, result, limit, reader, screen, dispersed =
       }
     }
   }
-  if (dispersed) {
-    gather(dispersed);
-    cursor = 0;
-  }
-  for (const window of windows) gather(window);
+  if (dispersed) gather(dispersed);
+  cursor = 0;
+  return { candidates, cells, gather, get available() { return available; } };
+}
+
+function refineLodView(windows, info, result, limit, reader, screen, dispersed = null, prepared = null) {
+  const { stride } = info;
+  const base = result.info.indexes;
+  const batch = prepared ?? lodCandidates(windows, info, result, reader, screen, dispersed);
+  const { candidates, cells } = batch;
+  if (!prepared) for (const window of windows) batch.gather(window);
+  const { available } = batch;
   const added = Math.min(available, limit - base.length);
   if (!added) return null;
   const selected = lodBalancedSelection(candidates, cells, available, added, screen);
@@ -317,6 +327,28 @@ function refineLodView(windows, info, result, limit, reader, screen, dispersed =
     }
   }
   return { indexes, bytes, added };
+}
+
+// A temporary frame uses only already validated rows. Its indexes remain
+// sorted so point picking and edits can always map back to the original file.
+function lodDraft(batch, screen, rows, stride, limit) {
+  const { candidates, cells, available } = batch;
+  // Match the moving view's packed vertex capacity to avoid reallocating
+  // the GPU upload buffer when a forecast arrives during a turn.
+  const count = Math.min(Math.ceil(limit / Math.ceil(limit / 18000)), available);
+  if (count < 12000) return null;
+  const selected = lodBalancedSelection(candidates, cells, available, count,
+    { cellCols: screen.cellCols, occupied: screen.occupied.slice() });
+  // Copy indexes even when every candidate was taken. The final gather
+  // still needs its buffer after this frame is transferred to the UI.
+  const indexes = selected.slice();
+  const bytes = new Uint8Array(count * stride);
+  let row = 0;
+  for (let i = 0; i < count; i++) {
+    while (rows.ids[row] < indexes[i]) row++;
+    bytes.set(rows.bytes.subarray(row * stride, (row + 1) * stride), i * stride);
+  }
+  return { indexes, bytes };
 }
 
 function runLodWorker(decoder, getters) {
@@ -368,22 +400,24 @@ function runLodWorker(decoder, getters) {
     }
     async function pass(step, kind) {
       let reportAt = 0;
+      // Revalidate the cached rows during indexing without rereading the file.
+      const fromCache = source && kind === 'index';
       const block = first => read(file, dataOffset + first * stride,
         Math.min(capacity, points - first) * stride);
-      let next = block(0);
+      let next = fromCache ? null : block(0);
       for (let first = 0; first < points; first += capacity) {
         const count = Math.min(capacity, points - first);
-        const bytes = await next;
-        if (first + count < points) {
+        const bytes = fromCache ? source.subarray(first * stride, (first + count) * stride) : await next;
+        if (!fromCache && first + count < points) {
           // Keep one I/O request in flight while checking the current block.
           next = block(first + count);
           next.catch(() => {}); // The next iteration observes its error.
         }
         checkStatus(step(first, bytes));
-        if (source && kind === 'index') source.set(bytes, first * stride);
+        if (source && kind === 'bounds') source.set(bytes, first * stride);
         if (hints && kind === 'index') hints.record(first, bytes);
         if (dispersed && kind === 'index') dispersed.record(first, bytes);
-        if (sourceBinary) readBytes += bytes.length;
+        if (sourceBinary && !fromCache) readBytes += bytes.length;
         if (first + count === points || performance.now() >= reportAt) {
           self.postMessage({ kind, done: first + count, points, readBytes });
           reportAt = performance.now() + 150;
@@ -400,31 +434,80 @@ function runLodWorker(decoder, getters) {
       dispersedBytes: dispersed?.bytes.byteLength ?? 0, diskRefine: Boolean(disk),
       ms: Math.round(performance.now() - start) });
   }
+  // During the wheel quiet period the tree and resident rows can already
+  // be queried. Only a committed camera message is allowed to read the File.
+  let prepared = null, planTimer;
+  function plan(camera, id, early = false) {
+    const result = checked(index.view(limit, lodScore(camera)));
+    const base = result.info.indexes;
+    const task = { id, result };
+    if (camera.refine && base.length < limit) {
+      const info = index.info;
+      const screen = task.screen = lodRefineScreen(camera, info, result, reader);
+      if (disk) {
+        const windows = task.windows = lodWindows(info, base, layout, hints, screen);
+        if (early && dispersed) task.batch = lodCandidates(windows, info, result, reader, screen, dispersed);
+      }
+    }
+    return task;
+  }
+
+  function preview(id, camera, task, forecast = false) {
+    if (!task.batch) return;
+    const draft = lodDraft(task.batch, task.screen, dispersed, index.info.stride, limit);
+    if (draft) self.postMessage({ kind: 'preview', id, camera, forecast, ...draft },
+      [draft.indexes.buffer, draft.bytes.buffer]);
+  }
+
   self.onmessage = async ({ data }) => {
     try {
+      clearTimeout(planTimer);
       if (data.cancel !== undefined) {
         cancelled = Math.max(cancelled, data.cancel);
+        prepared = null;
       } else if (data.file) {
         await build(data.file);
+      } else if (data.forecast && dispersed) {
+        // Forecast the next orientation using only the dispersed cache.
+        // Never substitute a prediction for the exact released camera.
+        const camera = data.forecast;
+        prepared = null;
+        const empty = { info: { indexes: [] }, bytes: new Uint8Array() };
+        const screen = lodRefineScreen(camera, index.info, empty, reader);
+        const batch = lodCandidates([], index.info, empty, reader, screen, dispersed);
+        preview(data.id, camera, { batch, screen }, true);
+        self.postMessage({ kind: 'forecastDone' });
+      } else if (data.prepare && dispersed) {
+        prepared = null;
+        planTimer = setTimeout(() => {
+          try {
+            const start = performance.now();
+            prepared = plan(data.prepare, data.id, true);
+            preview(data.id, data.prepare, prepared);
+            prepared.ms = performance.now() - start;
+          } catch {
+            // Preparation is optional. Retry via the normal error path.
+            prepared = null;
+          }
+        }, 28);
       } else if (data.camera && index) {
         const start = performance.now();
-        const result = checked(index.view(limit, lodScore(data.camera)));
+        const task = prepared?.id === data.id ? prepared : plan(data.camera, data.id);
+        prepared = null;
+        const { result, screen, windows } = task;
         const base = result.info.indexes;
         let detail = null, extraReadBytes = 0, warning = '';
-        if (data.camera.refine && base.length < limit) {
+        if (screen) {
           const info = index.info;
-          const screen = lodRefineScreen(data.camera, info, result, reader);
           if (source) {
-            const windows = [{ first: 0, count: info.points, bytes: source }];
-            detail = refineLodView(windows, info, result, limit, reader, screen);
+            detail = refineLodView([{ first: 0, count: info.points, bytes: source }],
+              info, result, limit, reader, screen);
           } else if (disk) {
-            const windows = lodWindows(info, base, layout, hints, screen);
-            // At most four outstanding reads. Finish in-flight reads before
-            // handling a replacement camera, even if one of them failed.
-            for (let i = 0; i < windows.length; i += 4) {
-              const batch = windows.slice(i, i + 4);
+            // Project the previous group while the next one is in flight.
+            // Always gather in source order, regardless of disk completion order.
+            function startGroup(i) {
               const runs = [];
-              for (const part of batch) {
+              for (const part of windows.slice(i, i + 4)) {
                 const last = runs[runs.length - 1];
                 if (last && last.end === part.first) {
                   last.end += part.count;
@@ -433,7 +516,7 @@ function runLodWorker(decoder, getters) {
                   runs.push({ first: part.first, end: part.first + part.count, parts: [part] });
                 }
               }
-              const group = await Promise.allSettled(runs.map(async run => {
+              return Promise.allSettled(runs.map(async run => {
                 const size = (run.end - run.first) * info.stride;
                 extraReadBytes += size;
                 const bytes = await read(disk, info.dataOffset + run.first * info.stride, size);
@@ -442,6 +525,11 @@ function runLodWorker(decoder, getters) {
                   part.bytes = bytes.subarray(offset, offset + part.count * info.stride);
                 }
               }));
+            }
+            let pending = startGroup(0);
+            const batch = task.batch ?? lodCandidates(windows, info, result, reader, screen, dispersed);
+            for (let i = 0; i < windows.length; i += 4) {
+              const group = await pending;
               if (cancelled >= data.id) {
                 self.postMessage({ kind: 'cancelled', id: data.id });
                 return;
@@ -451,8 +539,10 @@ function runLodWorker(decoder, getters) {
                 warning = '补载失败，已保留索引视图。' + failure.reason.message;
                 break;
               }
+              if (i + 4 < windows.length) pending = startGroup(i + 4);
+              for (const part of windows.slice(i, i + 4)) batch.gather(part);
             }
-            if (!warning) detail = refineLodView(windows, info, result, limit, reader, screen, dispersed);
+            if (!warning) detail = refineLodView(windows, info, result, limit, reader, screen, dispersed, batch);
           }
         }
         const ids = detail?.indexes ?? Int32Array.from(base);
@@ -461,7 +551,7 @@ function runLodWorker(decoder, getters) {
         if (bytes.byteLength) transfer.push(bytes.buffer);
         self.postMessage({ kind: 'view', id: data.id, camera: data.camera, indexes: ids,
           bytes, added: detail?.added ?? 0, extraReadBytes, warning,
-          ms: Math.round(performance.now() - start) }, transfer);
+          prepared: task.ms !== undefined, ms: Math.round(performance.now() - start + (task.ms ?? 0)) }, transfer);
       }
     } catch (e) { self.postMessage({ kind: 'error', error: e.message }); }
   };
@@ -519,13 +609,42 @@ function createLodViewer() {
   const key = c => [c.width, c.height, c.view.yaw, c.view.pitch, c.view.zoom, c.pixel, c.refine].join('/');
   const locked = () => Boolean(gesture || selected.size || editor.inputBusy());
 
-  function consider(rotationEnded = false) {
+  function forecast(snapshot) {
+    if (!gesture?.moved || gesture.box || selected.size || editor.inputBusy() ||
+        state.waiting || !scene.lod || !snapshot.refine || !state.ready.dispersedBytes) return;
+    const now = performance.now(), previous = state.motion;
+    const { yaw, pitch } = snapshot.view;
+    state.motion = { yaw, pitch, now, gesture };
+    const shown = scene.lod.camera;
+    if (previous?.gesture !== gesture || state.predicting || now < state.nextPrediction ||
+        Math.hypot(yaw - shown.yaw, pitch - shown.pitch) * snapshot.view.zoom < 1 ||
+        now - previous.now > 130 || (yaw === previous.yaw && pitch === previous.pitch)) return;
+    // Look one short frame ahead. Limit the angle at high magnification,
+    // where a small turn can replace most of the visible source points.
+    const bound = .22 / snapshot.view.zoom;
+    const lead = d => Math.max(-bound, Math.min(bound, d * 32 / Math.max(12, now - previous.now)));
+    const predicted = { ...snapshot, view: { yaw: yaw + lead(yaw - previous.yaw),
+      pitch: Math.max(-1.53, Math.min(1.53, pitch + lead(pitch - previous.pitch))), zoom: snapshot.view.zoom } };
+    state.predicting = gesture;
+    state.nextPrediction = now + 240;
+    state.worker.postMessage({ forecast: predicted });
+  }
+
+  function consider(requestNow = false) {
     if (!state?.ready || state.scene !== scene) return;
     const snapshot = camera(), token = key(snapshot), busy = locked();
-    // A disk read may still be draining when the pointer is released.
-    // Only that final camera may bypass the normal wheel/resize delay.
+    // Consume a forecast on the next input frame. Rendering on every
+    // worker reply would insert an additional frame between pointer moves.
+    const pending = state.pending;
+    state.pending = null;
+    if (pending && gesture && pending.gesture === gesture) present(pending.message);
+    if (gesture) forecast(snapshot);
+    else state.motion = null;
+    // Index completion, explicit toggles and pointer release can request a
+    // view immediately. Keep this intent only for the same camera if a
+    // cancelled read is still draining. Wheel/resize changes stay deferred.
     if (busy || state.releasedKey !== token) state.releasedKey = null;
-    if (rotationEnded && !busy) state.releasedKey = token;
+    if (requestNow && !busy) state.releasedKey = token;
     if (state.waiting) {
       if (state.reading && (token !== state.key || busy)) {
         state.reading = false;
@@ -550,6 +669,9 @@ function createLodViewer() {
       current.worker.postMessage({ id, camera: snapshot });
     }
     if (immediate) return dispatch();
+    if (scene.lod && snapshot.refine && current.ready.dispersedBytes) {
+      current.worker.postMessage({ id, prepare: snapshot });
+    }
     timer = setTimeout(() => {
       if (current !== state) return;
       timer = 0;
@@ -564,8 +686,16 @@ function createLodViewer() {
   }
 
   function present(message) {
-    if (message.id !== revision || key(message.camera) !== key(camera()) || locked()) {
+    const interim = message.kind === 'preview';
+    if (message.forecast) {
+      const at = message.camera.view;
+      if (!gesture || gesture.box || selected.size || editor.inputBusy() ||
+          !camera().refine || at.zoom !== view.zoom ||
+          Math.hypot(at.yaw - view.yaw, at.pitch - view.pitch) * view.zoom > .5) return;
+      // Raw records will be projected with the live camera, never the guess.
       state.key = null;
+    } else if (message.id !== revision || key(message.camera) !== key(camera()) || locked()) {
+      if (!interim) state.key = null;
       return;
     }
     const { indexes, bytes } = message;
@@ -588,15 +718,22 @@ function createLodViewer() {
     });
     for (; i < indexes.length; i++) project(i * stride);
     const summary = number.format(info.points) + ' 点 · 空间细节 · 本视图 ' + number.format(points.length) + ' 个原始点';
-    scene.lod = { ...state.ready, viewId: message.id, camera: message.camera.view, viewMs: message.ms,
-      added: message.added, extraReadBytes: message.extraReadBytes, viewBytes: bytes.length + indexes.byteLength };
+    scene.lod = { ...state.ready, viewId: interim ? scene.lod.viewId : message.id,
+      preview: interim, prepared: Boolean(message.prepared), camera: message.camera.view, viewMs: message.ms ?? 0,
+      added: message.added ?? 0, extraReadBytes: message.extraReadBytes ?? 0, viewBytes: bytes.length + indexes.byteLength };
+    Object.assign(scene, { info, data, points, summary, canvasOrder: null });
+    // A forecast is consumed inside a rotating frame. Keep the controls
+    // and legend stable until release instead of laying out the entire UI.
+    if (message.forecast && fields.value === 'rgb') {
+      assignRGB(points, scene.rgb, data, stride);
+      return;
+    }
     surfaceLight.disabled = true;
     surfels.disabled = true;
     byId('lod-coverage-label').hidden = renderMode.value !== 'depth';
     byId('lod-refine-label').hidden = !state.ready.cacheBytes && !state.ready.diskRefine;
-    Object.assign(scene, { info, data, points, summary, canvasOrder: null });
     byId('summary').textContent = summary;
-    status.textContent = message.warning || (number.format(state.ready.samples) + ' 个索引样本 · ' +
+    status.textContent = interim ? '正在显示缓存中的原始点，等待视图细节…' : message.warning || (number.format(state.ready.samples) + ' 个索引样本 · ' +
       number.format(points.length) + ' 个视图点' +
       (message.added ? '（含补载 ' + number.format(message.added) + ' 个）' : '') +
       (message.extraReadBytes ? ' · 补读 ' + byteAmount(message.extraReadBytes) : '') +
@@ -628,7 +765,9 @@ function createLodViewer() {
       ${lodRefineScreen}
       ${lodWindows}
       ${lodBalancedSelection}
+      ${lodCandidates}
       ${refineLodView}
+      ${lodDraft}
       (${runLodWorker})(exports, ${JSON.stringify(getters)});`;
     const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
     try {
@@ -644,7 +783,13 @@ function createLodViewer() {
           current.ready = data;
           if (!data.cacheBytes) refine.checked = false;
           status.textContent = '已建立索引，正在选取视图细节…';
-          consider();
+          consider(true);
+        } else if (data.kind === 'forecastDone') {
+          current.predicting = null;
+        } else if (data.kind === 'preview') {
+          if (data.forecast) {
+            if (gesture && current.predicting === gesture) current.pending = { gesture, message: data };
+          } else present(data);
         } else if (data.kind === 'cancelled') {
           current.waiting = false;
           current.key = null;
@@ -673,7 +818,7 @@ function createLodViewer() {
     if (state?.ready?.cacheBytes) cachePreferred = refine.checked;
     if (refine.checked && view.zoom < 2) status.textContent = '放大到 2 倍后补载当前视野的原始点';
     if (!refine.checked && view.zoom < 2 && scene?.lod) status.textContent = scene.summary;
-    consider();
+    consider(true);
   };
   return { stop, opened, consider };
 }
@@ -731,20 +876,22 @@ function lodSupportGrid(points, width, height, zoom) {
   return { cell, pad, cols, rows, offsets, sampleX, sampleY, sampleDepth, occluding };
 }
 
-function lodSupport(points, width, height, zoom) {
+function lodSupport(points, width, height, zoom, nominal) {
   const { cell, pad, cols, rows, offsets, sampleX, sampleY, sampleDepth, occluding } =
     lodSupportGrid(points, width, height, zoom);
   const scale = Math.min(width * .36, height * .60) * zoom;
   const c = Math.cos(Math.PI / 8), s = Math.sin(Math.PI / 8);
   const minimumRadius = zoom >= 2 ? 7 : 0;
-  return (index, spacing, edgeLimit, singlePixel) => {
+  const searchScale = zoom >= 2 ? 2.2 : 1.8;
+  const sizeScale = 1.85 * nominal / 2.4;
+  return (index, spacing, edgeLimit, singlePixel, desired) => {
     const p = points[index];
     const { sx, sy, depth } = p;
     if (!(sx >= 0 && sx < width && sy >= 0 && sy < height && Math.abs(depth) <= 2)) return 0;
     const x = Math.floor(sx / cell) + pad, y = Math.floor(sy / cell) + pad;
     // Close views can contain dense scan lines beside missing returns.
     // Still require opposite, same-depth support within the search radius.
-    const radius = Math.min(11, Math.max(minimumRadius, 1.8 * spacing + 1.5));
+    const radius = Math.min(11, Math.max(minimumRadius, searchScale * spacing + 1.5));
     const reach = Math.ceil(radius / cell);
     const slope = 1.5 * (1 - .22 * depth) / scale;
     const radius2 = radius * radius, slope2 = slope * slope;
@@ -794,7 +941,8 @@ function lodSupport(points, width, height, zoom) {
     if (edgeLimit && occluding[index] && samples >= 3) {
       const span = Math.min(Math.max(left, right), Math.max(top, bottom),
         Math.SQRT1_2 * Math.max(nw, se), Math.SQRT1_2 * Math.max(ne, sw));
-      if (span > 1) core = Math.min(edgeLimit, .5 * Math.sqrt(nearest2));
+      // The core radius stays below half the nearest same-layer distance.
+      if (span > 1) core = Math.min(1.4 * edgeLimit, .68 * Math.sqrt(nearest2));
     }
     // A sparse edge can have one-sided support. Keep its one-pixel
     // returns visible without moving the disks of a densely sampled face.
@@ -808,8 +956,15 @@ function lodSupport(points, width, height, zoom) {
     const reachDiagonal = Math.SQRT1_2 * Math.min(nw, ne, sw, se);
     p.surfaceSupport = Math.max(reachCardinal, reachDiagonal) > 1;
     const extent = Math.min(reachCardinal, reachDiagonal);
-    // Retain the half-pixel diagonal guard for the enlarged disk.
-    return Math.max(core, 2 * extent - Math.SQRT2);
+    // Repeated returns and other depth layers inflate the coarse tile
+    // count. Estimate spacing again from distinct, same-layer front cells
+    // in the search disk. Keep the correction local to small gaps with
+    // support on all sides, bounded by the same half-pixel diagonal guard.
+    if (zoom >= 2 && extent > 1 && spacing < 5) {
+      const visibleSpacing = Math.sqrt(Math.PI * radius2 / (samples + 1));
+      desired = Math.max(desired, sizeScale * Math.min(1.4 * spacing, visibleSpacing));
+    }
+    return Math.min(desired, Math.max(core, 2 * extent - Math.SQRT2));
   };
 }
 
@@ -836,7 +991,7 @@ function sizeLodPoints(points, width, height, nominal, zoom, enhance) {
     maxY[key] = Math.max(maxY[key], sy);
   }
   const margin = .06 / Math.sqrt(Math.max(1, zoom));
-  const supportedDiameter = enhance ? lodSupport(points, width, height, zoom) : null;
+  const supportedDiameter = enhance ? lodSupport(points, width, height, zoom, nominal) : null;
   for (let index = 0; index < points.length; index++) {
     const point = points[index];
     const x = Math.floor(point.sx / step), y = Math.floor(point.sy / step);
@@ -866,17 +1021,17 @@ function sizeLodPoints(points, width, height, nominal, zoom, enhance) {
     // isolated just because no other sample is on its own depth layer.
     point.pixelCenter = enhance && nearby === 1 && count === 1 &&
       point.sx >= 0 && point.sx < width && point.sy >= 0 && point.sy < height;
-    // At an estimated spacing of 3 px or less, an empty 8 px tile is
-    // evidence of a boundary. Prevent widening next to such voids even
-    // when a few samples on the opposite side can support a sector.
+    // A nearby depth change can exclude a whole 8 px tile even on a
+    // continuous surface. At close range tolerate two such tiles, but
+    // still require eight-sided same-layer support at the individual point.
     if (supportedDiameter && support >= 3) {
-      const canWiden = support >= 4 && (support === 9 || spacing > 3);
-      const desired = Math.min(11, 4.5 * depthSize, 1.85 * spacing * nominal / 2.4);
+      const canWiden = support >= 4 && (support >= (zoom >= 2 ? 7 : 9) || spacing > 3);
+      const desired = 1.85 * spacing * nominal / 2.4;
       if (zoom < 2 && (!canWiden || desired <= depthSize * point.sizeFactor)) continue;
       const edgeLimit = spacing > 3 && edgeDiameter < depthSize ? depthSize : 0;
-      const supported = supportedDiameter(index, spacing, edgeLimit, edgeDiameter === 1);
+      const supported = supportedDiameter(index, spacing, edgeLimit, edgeDiameter === 1, desired);
       if (!canWiden) continue;
-      const diameter = Math.min(desired, supported);
+      const diameter = Math.min(11, 4.5 * depthSize, supported);
       if (diameter > depthSize * point.sizeFactor) {
         point.coreFactor = point.sizeFactor;
         point.sizeFactor = diameter / depthSize;

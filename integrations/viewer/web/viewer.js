@@ -43,7 +43,10 @@ let selected = new Set();
 let gesture = null;
 let frame = 0;
 let lodGeometry = null;
+const lodPreviews = new WeakMap();
 let activeWorker = null;
+let idleDecoder = null;
+let decoderTimer;
 let request = 0;
 let depthRenderer;
 let sparkRenderer;
@@ -124,7 +127,7 @@ async function readRanges(file, plan, worker) {
   return activeWorker === worker ? packed : null;
 }
 
-function decode(inputs, range, sources, transaction) {
+function createDecoder() {
   const workerSource = `const exports = {};
     ${byId('decoder').textContent}
     let header;
@@ -147,13 +150,36 @@ function decode(inputs, range, sources, transaction) {
       const result = header?.pair ? exports.range_diff_preview(...header.pair, ...inputs)
         : header ? exports.range_preview(...header.args, inputs[0], header.dense)
         : inputs.length === 2 ? exports.diff_preview(...inputs) : exports.${sparkEdition ? 'preview_dense' : 'preview'}(inputs[0]);
+      header = undefined;
       const transfers = new Set([result.bytes, result.before, result.flags].filter(view => view?.byteLength).map(view => view.buffer));
       self.postMessage(result, [...transfers]);
     };`;
   const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
   try {
-    const worker = new Worker(url);
-    activeWorker = worker;
+    return new Worker(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Reuse the compiled decoder for the next file or point jump. Release
+// handlers outside decode() so an idle worker cannot pin files or edits.
+function parkDecoder(worker) {
+  worker.onmessage = worker.onerror = null;
+  idleDecoder = worker;
+  decoderTimer = setTimeout(() => {
+    worker.terminate();
+    idleDecoder = null;
+  }, 30_000);
+}
+
+function decode(inputs, range, sources, transaction) {
+  const worker = idleDecoder ?? createDecoder();
+  clearTimeout(decoderTimer);
+  idleDecoder = null;
+  activeWorker = worker;
+  const smallFile = !range && inputs.length === 1 && inputs[0].byteLength <= MiB;
+  try {
     worker.onmessage = async ({ data }) => {
       if (activeWorker !== worker) return;
       try {
@@ -184,6 +210,13 @@ function decode(inputs, range, sources, transaction) {
         editor.opened(pendingName, sources, transaction);
         lod.opened();
         if (request === 1 && opensWithDiff) inspectChange();
+        // A tiny compressed input can still expand into a large full file.
+        const quickRange = range && !range.review && !range.dense && data.bytes.byteLength <= MiB;
+        if (quickRange || (smallFile && data.info.points * data.info.stride <= MiB && data.info.count <= 30_000)) {
+          activeWorker = null;
+          parkDecoder(worker);
+          return;
+        }
       } catch (error) {
         if (activeWorker !== worker) return;
         report(error.message);
@@ -202,8 +235,10 @@ function decode(inputs, range, sources, transaction) {
       prefixes: transfers, sizes: [range.review.before.size, range.file.size], focus: range.focus, dense: range.dense,
     } : range ? { prefix: transfers[0], size: range.file.size, focus: range.focus, dense: range.dense } : transfers;
     worker.postMessage(message, transfers);
-  } finally {
-    URL.revokeObjectURL(url);
+  } catch (error) {
+    activeWorker = null;
+    worker.terminate();
+    throw error;
   }
 }
 
@@ -378,36 +413,38 @@ function loadScene({ info, bytes, before, flags }, range, edited = false) {
   const previousField = range && scene?.range?.file === range.file ? fields.value : null;
   const previousView = previousField !== null && scene.range.focus === range.focus ? view : null;
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const xyz = ['x', 'y', 'z'].map(axis => info.fields.find(field => field.name === axis));
   const beforeData = info.compared ? new DataView(before.buffer, before.byteOffset, before.byteLength) : null;
-  const beforeXYZ = info.beforeFields && xyz.map(axis => info.beforeFields.find(field => field.name === axis.name));
+  const beforeXYZ = info.beforeFields && ['x', 'y', 'z'].map(name => info.beforeFields.find(field => field.name === name));
   const points = [];
-  let magnitude = 0;
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < info.count; i++) {
-    let coord = xyz.map(field => readValue(data, info.stride, i, field));
+  let i = 0;
+  const read = lodRecordReader(info, getters)(bytes, (x, y, z) => {
     const changed = info.changed?.[i];
-    const fallback = changed && !coord.every(Number.isFinite);
-    if (fallback) coord = beforeXYZ.map(field => readValue(beforeData, info.stride, i, field));
-    if (!coord.every(Number.isFinite)) continue;
-    for (const [axis, value] of coord.entries()) {
-      min[axis] = Math.min(min[axis], value);
-      max[axis] = Math.max(max[axis], value);
-      magnitude = Math.max(magnitude, Math.abs(value));
+    const fallback = changed && !(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z));
+    if (fallback) {
+      [x, y, z] = beforeXYZ.map(field => readValue(beforeData, info.stride, i, field));
     }
-    points.push({ i, coord, changed, fallback, shade: '', sx: 0, sy: 0, depth: 0 });
-  }
+    if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) return;
+    min[0] = Math.min(min[0], x);
+    min[1] = Math.min(min[1], y);
+    min[2] = Math.min(min[2], z);
+    max[0] = Math.max(max[0], x);
+    max[1] = Math.max(max[1], y);
+    max[2] = Math.max(max[2], z);
+    points.push({ i, coord: [x, y, z], changed, fallback, shade: '', sx: 0, sy: 0, depth: 0 });
+  });
+  for (; i < info.count; i++) read(i * info.stride);
   if (!points.length && !range && !edited && info.compared === undefined) throw new Error('采样记录中没有可绘制的有限 XYZ 坐标。');
   let box = [], normal = null;
   if (points.length) {
-    magnitude ||= 1;
+    const magnitude = Math.max(...max, ...min.map(Math.abs)) || 1;
     const center = min.map((value, axis) => (value / magnitude + max[axis] / magnitude) / 2);
     const span = Math.max(...min.map((value, axis) => max[axis] / magnitude - value / magnitude)) || 1;
     normal = { magnitude, center, span };
     const normalize = (value, axis) => (value / magnitude - center[axis]) / span * 2;
-    for (const point of points) {
-      point.coord = point.coord.map(normalize);
+    for (const { coord } of points) {
+      for (let axis = 0; axis < 3; axis++) coord[axis] = normalize(coord[axis], axis);
     }
     box = min.map((value, axis) => [normalize(value, axis), normalize(max[axis], axis)]);
   }
@@ -549,6 +586,14 @@ function ramp(stops) {
   });
 }
 
+function assignRGB(points, color, data, stride) {
+  for (const point of points) {
+    point.rgb = color(data, stride, point.i);
+    // Cache CSS only if the Canvas renderer needs it after a context loss.
+    point.shade = null;
+  }
+}
+
 function recolor() {
   if (!scene) return;
   const { points, data, info, beforeData, rgb, beforeRGB } = scene;
@@ -558,12 +603,7 @@ function recolor() {
   updateRendererControls();
   if (showRgb) {
     const useBefore = colorSide.value === 'before' && beforeRGB;
-    for (const point of points) {
-      point.rgb = useBefore ? beforeRGB(beforeData, info.stride, point.i) : rgb(data, info.stride, point.i);
-      // WebGL uses the numeric channels. Cache a CSS color only if the
-      // Canvas renderer needs it, including after a context loss.
-      point.shade = null;
-    }
+    assignRGB(points, useBefore ? beforeRGB : rgb, useBefore ? beforeData : data, info.stride);
     byId('scale').style.background = 'linear-gradient(90deg, #f56862, #7acb62, #68a2ff)';
     byId('min').textContent = 'RGB';
     byId('max').textContent = '';
@@ -679,9 +719,9 @@ function drawCanvasPoints(size, points = scene.points) {
   }
 }
 
-function draw() {
-  frame = 0;
+function draw(_timestamp, precise = false) {
   lod.consider();
+  frame = 0;
   const { clientWidth: width, clientHeight: height } = canvas;
   const dpr = Math.min(devicePixelRatio || 1, 2);
   if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
@@ -698,12 +738,22 @@ function draw() {
   drawGrid(project, scene.box);
   const size = Number(pointSize.value);
   let drawPoints = scene.points;
-  if (scene.lod && !selected.size && boxButton.getAttribute('aria-pressed') !== 'true') {
+  let quick = false;
+  if (scene.lod && !precise && !selected.size && !gesture?.box && boxButton.getAttribute('aria-pressed') !== 'true') {
     const camera = scene.lod.camera;
     const moving = view.yaw !== camera.yaw || view.pitch !== camera.pitch || view.zoom !== camera.zoom;
-    if (moving && drawPoints.length > 18000) {
-      const step = Math.ceil(drawPoints.length / 18000);
-      drawPoints = drawPoints.filter((_, i) => i % step === 0);
+    const interim = scene.lod.preview === true;
+    quick = (moving || interim) && renderMode.value === 'depth';
+    // The worker already bounded an interim view. Keep every returned ID.
+    if (moving && drawPoints.length > 18000 && !(interim && drawPoints.length <= 32768)) {
+      let preview = lodPreviews.get(drawPoints);
+      if (!preview) {
+        const step = Math.ceil(drawPoints.length / 18000);
+        preview = [];
+        for (let i = 0; i < drawPoints.length; i += step) preview.push(drawPoints[i]);
+        lodPreviews.set(drawPoints, preview);
+      }
+      drawPoints = preview;
     }
   }
   let sparkLayer;
@@ -721,16 +771,27 @@ function draw() {
     }
   }
   if (scene.lod) {
-    const enhance = lodCoverage.checked && renderMode.value === 'depth' && drawPoints === scene.points;
+    const enhance = lodCoverage.checked && renderMode.value === 'depth' && !quick;
     const { yaw, pitch, zoom } = view;
     // Changes to shading and selection overlays reuse the projected
     // positions and footprints from the same point set and camera.
     if (lodGeometry?.points !== drawPoints || lodGeometry.width !== width || lodGeometry.height !== height ||
         lodGeometry.yaw !== yaw || lodGeometry.pitch !== pitch || lodGeometry.zoom !== zoom ||
-        lodGeometry.size !== size || lodGeometry.enhance !== enhance) {
+        lodGeometry.size !== size || lodGeometry.enhance !== enhance || lodGeometry.quick !== quick) {
       for (const point of drawPoints) project(point.coord, point);
-      sizeLodPoints(drawPoints, width, height, size, zoom, enhance);
-      lodGeometry = { points: drawPoints, width, height, yaw, pitch, zoom, size, enhance };
+      if (!quick) {
+        sizeLodPoints(drawPoints, width, height, size, zoom, enhance);
+      } else if (!lodGeometry?.quick || lodGeometry.points !== drawPoints) {
+        // Carry a bounded footprint through the gesture. Occlusion, hole
+        // filling and pixel alignment only apply to the original camera.
+        for (const point of drawPoints) {
+          point.sizeFactor = Math.max(.75, Math.min(1.25, point.sizeFactor));
+          point.coreFactor = 0;
+          point.surfaceSupport = false;
+          point.pixelCenter = false;
+        }
+      }
+      lodGeometry = { points: drawPoints, width, height, yaw, pitch, zoom, size, enhance, quick };
     }
   } else {
     lodGeometry = null;
@@ -742,7 +803,7 @@ function draw() {
     try {
       const layer = depthRenderer.draw(drawPoints, width, height, dpr, size, Number(edl.value),
         markChanges.checked && scene.info.changedPoints > 0, view,
-        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked);
+        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked, quick);
       context.drawImage(layer, 0, 0, width, height);
     } catch {
       canvasFallback();
@@ -847,11 +908,12 @@ function showSelection() {
   }
 }
 
-function syncFrame() {
-  // Reproject before hit-testing if a resize or camera change is pending.
-  if (frame) {
-    cancelAnimationFrame(frame);
-    draw();
+function syncFrame(precise = false) {
+  // A completed motion frame can still have partial IDs or provisional
+  // footprints. Resolve the current records before a click or box test.
+  if (frame || (precise && scene?.lod && (lodGeometry?.quick || lodGeometry?.points !== scene.points))) {
+    if (frame) cancelAnimationFrame(frame);
+    draw(0, precise);
   }
 }
 
@@ -906,7 +968,7 @@ function inspectChange() {
 function select(x, y, box, mode) {
   if (!scene) return;
   editor.clearFull();
-  syncFrame();
+  syncFrame(true);
   if (mode === 'replace') selected.clear();
   const mark = i => mode === 'remove' ? selected.delete(i) : selected.add(i);
   if (box) {
@@ -976,6 +1038,7 @@ boxButton.addEventListener('click', () => {
   const active = boxButton.getAttribute('aria-pressed') !== 'true';
   boxButton.setAttribute('aria-pressed', String(active));
   canvas.classList.toggle('box', active);
+  if (scene?.lod) schedule();
 });
 canvas.addEventListener('pointerdown', event => {
   if (gesture || event.button !== 0 || editor.inputBusy()) return;

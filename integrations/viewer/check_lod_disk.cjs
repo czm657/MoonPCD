@@ -11,11 +11,12 @@ const build = path.resolve(process.env.LOD_VIEWER || path.join(__dirname, '../..
 const report = path.resolve(process.env.LOD_REPORT || path.join(__dirname, '../../_build/phase11-test'));
 const MiB = 1024 ** 2;
 const points = 850013, stride = 84;
-const header = Buffer.from([
+const cloudHeader = count => Buffer.from([
   'VERSION 0.7', 'FIELDS label z y x id stamp payload', 'SIZE 1 4 4 8 4 8 1',
-  'TYPE U F F F U F U', 'COUNT 1 1 1 1 1 1 55', 'WIDTH ' + points, 'HEIGHT 1',
-  'VIEWPOINT 2 -3 7 1 0 0 0', 'POINTS ' + points, 'DATA binary', '',
+  'TYPE U F F F U F U', 'COUNT 1 1 1 1 1 1 55', 'WIDTH ' + count, 'HEIGHT 1',
+  'VIEWPOINT 2 -3 7 1 0 0 0', 'POINTS ' + count, 'DATA binary', '',
 ].join('\n'));
+const header = cloudHeader(points);
 
 function makeCloud() {
   const file = Buffer.alloc(header.length + points * stride);
@@ -57,6 +58,11 @@ async function enable(page) {
   assert.equal(await page.isChecked('#lod-refine'), false, 'Disk reads must be opt-in');
   // Instrument only the post-build reads. Leave the original File and its
   // bytes intact, including during the two full passes used for indexing.
+  await probeReads(worker);
+  return worker;
+}
+
+async function probeReads(worker) {
   await worker.evaluate(() => {
     self.probe = { ranges: [], short: false };
     const slice = File.prototype.slice;
@@ -76,7 +82,59 @@ async function enable(page) {
       return blob;
     };
   });
-  return worker;
+}
+
+async function checkCachedBuild(page, file) {
+  // Two blocks, with a partial last block and unaligned mixed-type fields.
+  const count = 72007, head = cloudHeader(count), size = count * stride;
+  const buffer = Buffer.concat([head, file.subarray(header.length, header.length + size)]);
+  await open(page, { name: 'cached.pcd', mimeType: 'application/octet-stream', buffer }, count);
+  // Hold the first message until the worker can observe every actual read.
+  await page.evaluate(() => {
+    view = { yaw: 0, pitch: Math.PI / 2, zoom: 5 };
+    schedule();
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(...args) {
+      if (!args[0]?.file) return send.apply(this, args);
+      Worker.prototype.postMessage = send;
+      // Inspect the actual dispatch boundary, independent of the machine's speed.
+      let sent = 0;
+      this.postMessage = function(message, ...rest) {
+        if (message.camera) sent++;
+        return send.call(this, message, ...rest);
+      };
+      this.addEventListener('message', ({ data }) => {
+        if (data.kind === 'ready') {
+          window.viewsAtReady = sent;
+          delete this.postMessage;
+        }
+      });
+      window.startCachedBuild = () => {
+        delete window.startCachedBuild;
+        send.apply(this, args);
+      };
+    };
+  });
+  const [worker] = await Promise.all([page.waitForEvent('worker'), page.check('#lod-enable')]);
+  await probeReads(worker);
+  await page.evaluate(() => window.startCachedBuild());
+  await page.waitForFunction(() => scene.lod || document.querySelector('#lod-status').textContent.includes('未应用'));
+  assert.ok(await page.evaluate(() => Boolean(scene.lod)), await page.textContent('#lod-status'));
+  assert.equal(await page.evaluate(() => window.viewsAtReady), 1, 'Dispatch initial view on index completion');
+  const ranges = await worker.evaluate(() => self.probe.ranges);
+  const block = Math.floor(4 * MiB / stride) * stride;
+  assert.deepEqual(ranges, [[0, 65536], [head.length, block], [head.length + block, size - block]]);
+  const { lod, intact, last } = await page.evaluate(() => {
+    const { lod, info, data } = scene;
+    return { lod, last: info.indexes.at(-1),
+      intact: info.indexes.every((id, i) => data.getUint32(i * info.stride + 17, true) === id) };
+  });
+  assert.equal(lod.cacheBytes, size);
+  assert.equal(lod.readBytes, ranges.reduce((sum, [, bytes]) => sum + bytes, 0));
+  assert.equal(lod.extraReadBytes, 0);
+  assert.ok(lod.added > 0 && intact && last * stride >= block && last < count);
+  await page.uncheck('#lod-enable');
+  return { points: count, readBytes: lod.readBytes, cacheBytes: lod.cacheBytes, added: lod.added };
 }
 
 async function waitView(page, before, added) {
@@ -301,13 +359,104 @@ async function checkBalancing(page) {
     const candidates = Int32Array.from({ length: 8 }, (_, i) => i + 100);
     const cells = Uint32Array.of(0, 0, 0, 0, 0, 1, 2, 3);
     const selected = lodBalancedSelection(candidates, cells, 8, 3, {
-      occupied: Uint32Array.of(8, 0, 0, 0),
+      occupied: Uint32Array.of(8, 0, 0, 0), cellCols: 4,
     });
-    return { windows: windows.map(w => w.first), selected: Array.from(selected) };
+    const staggered = [3, 4].map(cellCols => {
+      const ids = Int32Array.from({ length: 2 * cellCols }, (_, i) => i);
+      const grid = { cellCols, occupied: new Uint32Array(ids.length) };
+      return Array.from(lodBalancedSelection(ids, ids, ids.length, cellCols, grid));
+    });
+    return { windows: windows.map(w => w.first), selected: Array.from(selected), staggered };
   });
   assert.equal(new Set(result.windows).size, 8);
   assert.ok([24, 26, 28].every(id => result.windows.includes(id)), 'Window budget missed sparse hinted areas');
   assert.deepEqual(result.selected, [105, 106, 107], 'Concentrated rows crowded out empty screen cells');
+  assert.deepEqual(result.staggered, [[0, 2, 4], [0, 2, 5, 7]], 'Parity must alternate even on odd grids');
+}
+
+// Separate the two stages without relying on a fast disk or a frame deadline.
+async function checkProgressive(page, worker) {
+  const initial = await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(message, ...args) {
+      if (!message.camera) return send.call(this, message, ...args);
+      Worker.prototype.postMessage = send;
+      window.startRead = () => {
+        delete window.startRead;
+        send.call(this, message, ...args);
+      };
+    };
+    canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 20, cancelable: true }));
+    return scene.lod.viewId;
+  });
+  await page.waitForFunction(() => window.startRead && scene.lod.preview);
+  const preview = await page.evaluate(() => {
+    syncFrame();
+    const { info, data, lod } = scene;
+    return { view: lod.viewId, count: info.count, quick: lodGeometry.quick,
+      raw: info.indexes.every((id, i, ids) => (!i || ids[i - 1] < id) &&
+        data.getUint32(i * info.stride + 17, true) === id),
+      visible: canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+        .filter((value, i) => i % 4 === 3 && value > 200).length };
+  });
+  assert.equal(preview.view, initial);
+  assert.ok(preview.quick && preview.raw && preview.count > 0 && preview.count <= 18000);
+  assert.ok(preview.visible > 5000, 'Depth-tested motion preview must not be blank');
+  assert.deepEqual(await worker.evaluate(() => self.probe.ranges), [], 'Planning must not read the file');
+  await page.evaluate(() => window.startRead());
+  await waitView(page, initial, true);
+  const exact = await page.evaluate(() => ({
+    reused: scene.lod.prepared, pending: scene.lod.preview, ids: Array.from(scene.info.indexes),
+    viewId: scene.lod.viewId, bytes: scene.lod.extraReadBytes,
+  }));
+  assert.ok(exact.reused && !exact.pending && exact.ids.length > preview.count);
+  const diskBytes = await worker.evaluate(() => self.probe.ranges.splice(0).reduce((t, r) => t + r[1], 0));
+  assert.ok(diskBytes === exact.bytes && diskBytes <= 16 * MiB);
+  await page.uncheck('#lod-refine');
+  await waitView(page, exact.viewId, false);
+  const id = await page.evaluate(() => scene.lod.viewId);
+  await page.check('#lod-refine');
+  await waitView(page, id, true);
+  assert.deepEqual(await page.evaluate(() => Array.from(scene.info.indexes)), exact.ids,
+    'Planning and immediate reads must produce exactly the same original points');
+  await worker.evaluate(() => { self.probe.ranges.length = 0; });
+
+  // Drive a large turn, then hold the pointer down. Forecasts can prepare
+  // rows, but must wait for the next input frame and never read the File.
+  const box = await page.locator('#canvas').boundingBox();
+  const x = box.x + 400, y = box.y + 260;
+  const previous = await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(message, ...args) {
+      if (message.forecast) {
+        Worker.prototype.postMessage = send;
+        window.prediction = message.forecast.view;
+        this.addEventListener('message', function done(event) {
+          if (event.data.kind === 'forecastDone') {
+            window.predictionDone = true;
+            this.removeEventListener('message', done);
+          }
+        });
+      }
+      return send.call(this, message, ...args);
+    };
+    return scene.lod.viewId;
+  });
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 8, y);
+  await page.evaluate(() => syncFrame());
+  await page.mouse.move(x + 40, y);
+  await page.evaluate(() => syncFrame());
+  await page.waitForFunction(() => window.predictionDone);
+  assert.ok(await page.evaluate(() => window.prediction.yaw > view.yaw));
+  await page.mouse.move(x + 43, y);
+  await page.waitForFunction(() => scene.lod.preview && lodGeometry?.quick);
+  assert.deepEqual(await worker.evaluate(() => self.probe.ranges), []);
+  await page.mouse.up();
+  await waitView(page, previous, true);
+  assert.ok(await page.evaluate(() => !scene.lod.preview && scene.lod.camera.yaw === view.yaw &&
+    scene.lod.camera.pitch === view.pitch && scene.lod.camera.zoom === view.zoom));
 }
 
 async function exercise(page, filename, file) {
@@ -315,6 +464,7 @@ async function exercise(page, filename, file) {
   await page.waitForFunction(() => scene?.info.points && !editor.inputBusy());
   await checkBalancing(page);
   await page.addStyleTag({ content: '#canvas { width: 800px; height: 520px }' });
+  const cachedBuild = await checkCachedBuild(page, file);
   await open(page, filename, points);
   const overview = await page.evaluate(() => {
     if (!scene.range) throw Error('Expected the large file range preview');
@@ -324,6 +474,7 @@ async function exercise(page, filename, file) {
   });
   const worker = await enable(page);
   const base = await snapshot(page, file);
+  assert.equal(base.lod.readBytes, 65536 + 2 * points * stride);
   assert.ok(base.ids.length < 65000);
   assert.equal(base.lod.extraReadBytes, 0);
   await page.check('#lod-refine');
@@ -382,6 +533,7 @@ async function exercise(page, filename, file) {
   assert.ok(await page.isChecked('#lod-enable'));
   assert.deepEqual((await snapshot(page, file)).ids, turned.ids);
   await checkRotation(page, worker);
+  await checkProgressive(page, worker);
   await page.uncheck('#lod-enable');
 
   await enable(page);
@@ -400,7 +552,7 @@ async function exercise(page, filename, file) {
   await page.evaluate(() => window.releaseView());
   assert.deepEqual(await page.evaluate(() => [scene.info.count, scene.data.getFloat32(0, true), !!scene.lod]),
     [2, -7, false]);
-  return { points, fileBytes: file.length, overview: overview.length, original: base.ids.length,
+  return { cachedBuild, points, fileBytes: file.length, overview: overview.length, original: base.ids.length,
     refined: full.ids.length, added: full.lod.added, cacheBytes: full.lod.cacheBytes, reads: ranges.length,
     extraReadBytes: full.lod.extraReadBytes, dispersedBytes: full.lod.dispersedBytes, cachedOnly: full.cachedOnly,
     recordBytes: full.ids.length * stride,

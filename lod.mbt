@@ -169,6 +169,7 @@ pub struct LodBuilder {
   priv mut depth : Int32
   priv mut next : Int32
   priv mut samples : Map[Int32, LodSample]
+  priv recent : FixedArray[Int32]
   priv mut finalized : Bool
 }
 
@@ -214,6 +215,7 @@ pub fn lod_builder(
     depth: 10,
     next: 0,
     samples: Map([]),
+    recent: FixedArray::make(if samples >= 16384 { 16384 } else { 256 }, -1),
     finalized: false,
   }
 }
@@ -249,6 +251,8 @@ fn LodBuilder::collapse(self : LodBuilder) -> Unit {
     }
   })
   self.samples = parents
+  // A numeric Morton key at the new depth names a different cell.
+  self.recent.fill(-1)
   self.depth -= 1
 }
 
@@ -273,6 +277,8 @@ pub fn LodBuilder::add(
   let { x: read_x, y: read_y, z: read_z, } = self.axes.reader(block.data)
   let data = block.data.data()
   let offset = block.data.start_offset()
+  let recent = self.recent
+  let mask = recent.length() - 1
   for i in 0..<block.points {
     let j = i * stride
     let x = read_x(j)
@@ -290,6 +296,11 @@ pub fn LodBuilder::add(
       (morton_part(lod_cell(y, b, self.magnitude, self.span)) << 1) |
       (morton_part(lod_cell(z, c, self.magnitude, self.span)) << 2)
     let mut key = cell >> ((10 - self.depth) * 3)
+    // Nearby returns often hit the same voxel. Compare the full key so
+    // slot collisions only cost a map lookup, never a missing sample.
+    if recent[key & mask] == key {
+      continue
+    }
     while !self.samples.contains(key) {
       if self.samples.length() < self.limit {
         // Copy even for blocks with exactly one row. Some callers reuse their buffer.
@@ -304,6 +315,7 @@ pub fn LodBuilder::add(
       self.collapse()
       key = key >> 3
     }
+    recent[key & mask] = key
   }
   self.next += block.points
 }

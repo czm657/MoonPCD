@@ -409,7 +409,7 @@ function createDepthRenderer(onLoss) {
     return true;
   }
 
-  function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels) {
+  function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels, moving = false) {
     if (gl.isContextLost()) throw new Error('WebGL context lost');
     resize(Math.round(width * ratio), Math.round(height * ratio));
     if (packed.length !== points.length * 13) packed = new Float32Array(points.length * 13);
@@ -419,8 +419,10 @@ function createDepthRenderer(onLoss) {
       normalPoints = points;
     }
     let i = 0, expanded = false, enhanced = false;
+    const zeroNormal = [0, 0, 0, 0];
     const scaleX = layer.width / width, scaleY = layer.height / height;
-    for (const [index, point] of points.entries()) {
+    for (let index = 0; index < points.length; index++) {
+      const point = points[index];
       let x = 2 * point.sx / width - 1, y = 1 - 2 * point.sy / height;
       if (point.pixelCenter && !point.coreFactor) {
         // At a pixel corner a tiny circular sprite can miss every fragment.
@@ -443,7 +445,7 @@ function createDepthRenderer(onLoss) {
       packed[i++] = point.i + 1;
       packed[i++] = point.changed ? 1 : 0;
       packed[i++] = point.sizeFactor ?? 1;
-      const normal = needsNormals ? normals[index] : [0, 0, 0, 0];
+      const normal = needsNormals ? normals[index] : zeroNormal;
       packed[i++] = normal[0];
       packed[i++] = normal[1];
       packed[i++] = normal[2];
@@ -487,6 +489,18 @@ function createDepthRenderer(onLoss) {
       gl.drawArrays(gl.POINTS, 0, points.length);
     }
 
+    // Moving opaque sprites already contain the depth-tested RGB. Avoid
+    // running the full-screen lighting shader for each pointer event.
+    if (moving && !enhanced && !mark && !needsNormals) {
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      const w = layer.width, h = layer.height;
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindVertexArray(null);
+      gl.disable(gl.DEPTH_TEST);
+      return layer;
+    }
     const depthPerPixel = .25 / (Math.min(width * .36, height * .60) * view.zoom);
     const reconstruct = enhanced && view.zoom >= 2 && !mark;
     const blended = reconstruct && blendProgram
