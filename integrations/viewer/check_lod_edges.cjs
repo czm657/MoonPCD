@@ -164,6 +164,38 @@ function checkSupportGrid() {
   };
 }
 
+// One foreground return in every coarse tile hides the rear layer from
+// the coarse depth estimate. Only the fine cells can confirm that the
+// rear layer surrounds the probe. Removing a strip must veto that retry.
+function checkMixedLayers() {
+  const widths = [];
+  for (const pitch of [1, 1.5, 2, 3, 4]) {
+    const points = [];
+    for (let y = -9; y <= 9; y++) for (let x = -9; x <= 9; x++) {
+      points.push({ sx: 64.5 + x * pitch, sy: 64.5 + y * pitch, depth: 0 });
+    }
+    const probe = points.find(p => p.sx === 64.5 && p.sy === 64.5);
+    for (let y = 0; y < 128; y += 8) for (let x = 0; x < 128; x += 8) {
+      points.push({ sx: x + 2.5, sy: y + 2.5, depth: .45 });
+    }
+    const size = (rows, zoom, enhance) => sizeLodPoints(rows, 128, 128, 2.4, zoom, enhance);
+    size(points, 4, true);
+    const diameter = 2.4 * probe.sizeFactor;
+    if (!probe.coreFactor || diameter <= 1 || diameter > 6) throw Error('Missing or oversized rear support');
+    widths.push(diameter);
+    size(points, 1.3, true);
+    if (probe.coreFactor || probe.surfaceSupport) throw Error('Overview used close-up support');
+    size(points, 4, false);
+    if (probe.coreFactor || probe.surfaceSupport) throw Error('Disabled coverage still changed the rear layer');
+    const cut = points.filter(p => p.depth || p.sx <= probe.sx || p.sx >= probe.sx + 6 + pitch);
+    size(cut, 4, true);
+    if (cut.some(p => !p.depth && p.sx === probe.sx && (p.coreFactor || p.surfaceSupport))) {
+      throw Error('Mixed-depth support crossed the missing strip at pitch ' + pitch);
+    }
+  }
+  return widths;
+}
+
 // Exercise the full range of subpixel offsets. The odd viewport dimensions
 // also check pick alignment when the physical layer is rounded at 125%.
 function checkSinglePixels() {
@@ -219,6 +251,7 @@ async function capture(browser, src, sample, label) {
       assert.deepEqual(grid4k.flags, [[1, 0, 0], [0, 0, 1], [0, 0], [0, 0]]);
       assert.ok(grid4k.bytes < 10 * 1024 ** 2, '4K support grid exceeded 10 MiB');
       console.log('4K support grid bytes:', grid4k.bytes);
+      console.log('Mixed-depth probe diameters:', await page.evaluate(checkMixedLayers));
     }
     await page.addStyleTag({ content: '#canvas { width: 800px; height: 520px }' });
     await page.locator('#file').setInputFiles(sample.file);

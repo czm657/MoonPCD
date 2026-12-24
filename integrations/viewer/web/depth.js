@@ -83,6 +83,7 @@ function createDepthRenderer(onLoss) {
   const layer = document.createElement('canvas');
   const gl = layer.getContext('webgl2', { alpha: true, antialias: false });
   if (!gl) return null;
+  const directDepth = gl.getContextAttributes().depth;
   layer.addEventListener('webglcontextlost', event => {
     event.preventDefault();
     onLoss();
@@ -412,7 +413,12 @@ function createDepthRenderer(onLoss) {
   function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels, moving = false) {
     if (gl.isContextLost()) throw new Error('WebGL context lost');
     resize(Math.round(width * ratio), Math.round(height * ratio));
-    if (packed.length !== points.length * 13) packed = new Float32Array(points.length * 13);
+    // Don't reallocate on each switch between the full LOD and a preview.
+    // Release larger whole-file buffers when returning to smaller views.
+    const used = points.length * 13;
+    if (used > packed.length || (used < packed.length && packed.length > 65000 * 13)) {
+      packed = new Float32Array(used);
+    }
     const needsNormals = lighting || surfels;
     if (needsNormals && normalPoints !== points) {
       normals = cachedSurfaceNormals(points);
@@ -456,15 +462,19 @@ function createDepthRenderer(onLoss) {
       if (coverage) enhanced = true;
       packed[i++] = needsNormals ? normal[3] : coverage;
     }
+    // A provisional pose is never picked: syncFrame(true) first redraws
+    // the exact ID buffer. Draw opaque motion sprites directly into the
+    // canvas depth buffer, avoiding the extra ID attachment and full blit.
+    const direct = directDepth && moving && !enhanced && !mark && !needsNormals;
     gl.viewport(0, 0, layer.width, layer.height);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, direct ? null : fbo);
     gl.bindVertexArray(vao);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(pointsProgram);
     gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
-    gl.bufferData(gl.ARRAY_BUFFER, packed, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, packed, gl.DYNAMIC_DRAW, 0, used);
     gl.uniform1f(ptsSize, size * ratio);
     if (needsNormals) {
       const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
@@ -489,14 +499,7 @@ function createDepthRenderer(onLoss) {
       gl.drawArrays(gl.POINTS, 0, points.length);
     }
 
-    // Moving opaque sprites already contain the depth-tested RGB. Avoid
-    // running the full-screen lighting shader for each pointer event.
-    if (moving && !enhanced && !mark && !needsNormals) {
-      gl.readBuffer(gl.COLOR_ATTACHMENT0);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-      const w = layer.width, h = layer.height;
-      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    if (direct) {
       gl.bindVertexArray(null);
       gl.disable(gl.DEPTH_TEST);
       return layer;

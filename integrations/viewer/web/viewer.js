@@ -1029,7 +1029,9 @@ function reset() {
 }
 
 function zoom(factor) {
-  view.zoom = Math.max(.18, Math.min(12, view.zoom * factor));
+  const next = Math.max(.18, Math.min(12, view.zoom * factor));
+  if (next === view.zoom) return;
+  view.zoom = next;
   schedule();
 }
 
@@ -1061,14 +1063,18 @@ canvas.addEventListener('pointermove', event => {
     view.pitch = Math.max(-1.53, Math.min(1.53, view.pitch + (y - gesture.y) * .008));
   }
   Object.assign(gesture, { x, y });
-  schedule();
+  // Until the click threshold is crossed, nothing has moved. Replaying
+  // the full static surface here stalls the first actual rotation frame.
+  if (gesture.moved) schedule();
 });
 canvas.addEventListener('pointerup', event => {
   if (gesture?.id !== event.pointerId) return;
   const last = gesture;
   gesture = null;
   if (last.moved && !last.box) {
+    // The last move already requested its frame. Only wake the loader.
     lod.consider(true);
+    return;
   } else if (last.moved && last.box && editor.fullBox()) {
     if (last.full) selectFullBox(event.offsetX, event.offsetY, last);
   } else {
@@ -1076,7 +1082,11 @@ canvas.addEventListener('pointerup', event => {
   }
   schedule();
 });
-canvas.addEventListener('lostpointercapture', () => { gesture = null; schedule(); });
+canvas.addEventListener('lostpointercapture', event => {
+  if (gesture?.id !== event.pointerId) return;
+  gesture = null;
+  schedule();
+});
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
   if (gesture?.full) return;

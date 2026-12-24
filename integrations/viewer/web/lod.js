@@ -459,6 +459,32 @@ function runLodWorker(decoder, getters) {
       [draft.indexes.buffer, draft.bytes.buffer]);
   }
 
+  // Search for same-layer neighbors off the UI thread. Reuse projection
+  // objects and transfer just the resulting footprints (17 bytes/point).
+  const projected = [];
+  function footprints(camera, bytes, count) {
+    const { width, height, view, size, normal: { center, span, magnitude } } = camera;
+    const project = cameraProjection(width, height, view);
+    let i = 0;
+    const readRow = reader(bytes, (x, y, z) => {
+      const p = projected[i] ??= { sx: 0, sy: 0, depth: 0, sizeFactor: 1, coreFactor: 0,
+        surfaceSupport: false, pixelCenter: false };
+      project((x / magnitude - center[0]) / span * 2, (y / magnitude - center[1]) / span * 2,
+        (z / magnitude - center[2]) / span * 2, p);
+    });
+    for (; i < count; i++) readRow(i * index.info.stride);
+    projected.length = count;
+    sizeLodPoints(projected, width, height, size, view.zoom, true);
+    const factors = new Float64Array(count * 2), flags = new Uint8Array(count);
+    for (i = 0; i < count; i++) {
+      const point = projected[i];
+      factors[2 * i] = point.sizeFactor;
+      factors[2 * i + 1] = point.coreFactor;
+      flags[i] = (point.surfaceSupport ? 1 : 0) | (point.pixelCenter ? 2 : 0);
+    }
+    return { factors, flags };
+  }
+
   self.onmessage = async ({ data }) => {
     try {
       clearTimeout(planTimer);
@@ -549,8 +575,10 @@ function runLodWorker(decoder, getters) {
         const bytes = detail?.bytes ?? result.bytes;
         const transfer = [ids.buffer];
         if (bytes.byteLength) transfer.push(bytes.buffer);
+        const surface = data.camera.enhance ? footprints(data.camera, bytes, ids.length) : null;
+        if (surface) transfer.push(surface.factors.buffer, surface.flags.buffer);
         self.postMessage({ kind: 'view', id: data.id, camera: data.camera, indexes: ids,
-          bytes, added: detail?.added ?? 0, extraReadBytes, warning,
+          bytes, surface, added: detail?.added ?? 0, extraReadBytes, warning,
           prepared: task.ms !== undefined, ms: Math.round(performance.now() - start + (task.ms ?? 0)) }, transfer);
       }
     } catch (e) { self.postMessage({ kind: 'error', error: e.message }); }
@@ -602,9 +630,11 @@ function createLodViewer() {
   }
 
   function camera() {
+    const size = Number(pointSize.value);
     return { width: canvas.clientWidth, height: canvas.clientHeight, normal: scene.normal,
       refine: Boolean((state?.ready?.cacheBytes || state?.ready?.diskRefine) && refine.checked && view.zoom >= 2),
-      view: { ...view }, pixel: Math.min(4, Math.max(2, Number(pointSize.value))) };
+      view: { ...view }, pixel: Math.min(4, Math.max(2, size)), size,
+      enhance: lodCoverage.checked && renderMode.value === 'depth' };
   }
   const key = c => [c.width, c.height, c.view.yaw, c.view.pitch, c.view.zoom, c.pixel, c.refine].join('/');
   const locked = () => Boolean(gesture || selected.size || editor.inputBusy());
@@ -717,6 +747,22 @@ function createLodViewer() {
       };
     });
     for (; i < indexes.length; i++) project(i * stride);
+    // draw() verifies the exact settings, including size/coverage toggles
+    // during a read. Shading-only changes need no additional disk request.
+    if (message.surface) {
+      const { width, height, size, view: pose } = message.camera;
+      const { factors, flags } = message.surface;
+      const place = cameraProjection(width, height, pose);
+      for (let j = 0; j < points.length; j++) {
+        const point = points[j], v = point.coord;
+        place(v[0], v[1], v[2], point);
+        point.sizeFactor = factors[j * 2];
+        point.coreFactor = factors[j * 2 + 1];
+        point.surfaceSupport = Boolean(flags[j] & 1);
+        point.pixelCenter = Boolean(flags[j] & 2);
+      }
+      lodGeometry = { points, width, height, ...pose, size, enhance: true, quick: false };
+    }
     const summary = number.format(info.points) + ' 点 · 空间细节 · 本视图 ' + number.format(points.length) + ' 个原始点';
     scene.lod = { ...state.ready, viewId: interim ? scene.lod.viewId : message.id,
       preview: interim, prepared: Boolean(message.prepared), camera: message.camera.view, viewMs: message.ms ?? 0,
@@ -768,6 +814,9 @@ function createLodViewer() {
       ${lodCandidates}
       ${refineLodView}
       ${lodDraft}
+      ${lodSupportGrid}
+      ${lodSupport}
+      ${sizeLodPoints}
       (${runLodWorker})(exports, ${JSON.stringify(getters)});`;
     const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
     try {
@@ -884,14 +933,17 @@ function lodSupport(points, width, height, zoom, nominal) {
   const minimumRadius = zoom >= 2 ? 7 : 0;
   const searchScale = zoom >= 2 ? 2.2 : 1.8;
   const sizeScale = 1.85 * nominal / 2.4;
-  return (index, spacing, edgeLimit, singlePixel, desired) => {
+  return (index, spacing, edgeLimit, singlePixel, desired, localOnly) => {
     const p = points[index];
     const { sx, sy, depth } = p;
     if (!(sx >= 0 && sx < width && sy >= 0 && sy < height && Math.abs(depth) <= 2)) return 0;
     const x = Math.floor(sx / cell) + pad, y = Math.floor(sy / cell) + pad;
     // Close views can contain dense scan lines beside missing returns.
     // Still require opposite, same-depth support within the search radius.
-    const radius = Math.min(11, Math.max(minimumRadius, searchScale * spacing + 1.5));
+    // Leave half a pixel of guard inside a coarse tile and shorten the
+    // search further on dense surfaces to avoid reaching across slots.
+    const radius = localOnly ? Math.min(7.5, 5 + spacing)
+      : Math.min(11, Math.max(minimumRadius, searchScale * spacing + 1.5));
     const reach = Math.ceil(radius / cell);
     const slope = 1.5 * (1 - .22 * depth) / scale;
     const radius2 = radius * radius, slope2 = slope * slope;
@@ -1021,17 +1073,25 @@ function sizeLodPoints(points, width, height, nominal, zoom, enhance) {
     // isolated just because no other sample is on its own depth layer.
     point.pixelCenter = enhance && nearby === 1 && count === 1 &&
       point.sx >= 0 && point.sx < width && point.sy >= 0 && point.sy < height;
-    // A nearby depth change can exclude a whole 8 px tile even on a
-    // continuous surface. At close range tolerate two such tiles, but
-    // still require eight-sided same-layer support at the individual point.
-    if (supportedDiameter && support >= 3) {
-      const canWiden = support >= 4 && (support >= (zoom >= 2 ? 7 : 9) || spacing > 3);
-      const desired = 1.85 * spacing * nominal / 2.4;
-      if (zoom < 2 && (!canWiden || desired <= depthSize * point.sizeFactor)) continue;
-      const edgeLimit = spacing > 3 && edgeDiameter < depthSize ? depthSize : 0;
-      const supported = supportedDiameter(index, spacing, edgeLimit, edgeDiameter === 1, desired);
-      if (!canWiden) continue;
-      const diameter = Math.min(11, 4.5 * depthSize, supported);
+    // A single foreground return or an uneven scan line can invalidate
+    // the coarse estimate even when the surface is continuous. Retry
+    // on the fine grid only for neighborhoods with nominal spacing
+    // below 5 px (at least 24 returns in 24 x 24 px). The retry requires
+    // all eight same-layer sectors and never uses the one-sided edge core.
+    const coarse = support >= 4 && (support >= (zoom >= 2 ? 7 : 9) || spacing > 3);
+    const localOnly = !coarse && zoom >= 2 && nearby >= 24;
+    if (supportedDiameter && (support >= 3 || localOnly)) {
+      const localSpacing = localOnly ? step * 3 / Math.sqrt(nearby) : spacing;
+      const desired = 1.85 * localSpacing * nominal / 2.4;
+      if (zoom < 2 && (!coarse || desired <= depthSize * point.sizeFactor)) continue;
+      const edgeLimit = coarse && spacing > 3 && edgeDiameter < depthSize ? depthSize : 0;
+      const supported = supportedDiameter(index, localSpacing, edgeLimit,
+        support >= 3 && edgeDiameter === 1, desired, localOnly);
+      if (!coarse && !localOnly) continue;
+      // Limit the new footprint to 3 px from a measured point. A rejected
+      // retry cannot act as a bracket for interpolating a neighboring hole.
+      const diameter = Math.min(localOnly ? 6 : 11, 4.5 * depthSize, supported);
+      if (support < 3 && diameter <= depthSize * point.sizeFactor) point.surfaceSupport = false;
       if (diameter > depthSize * point.sizeFactor) {
         point.coreFactor = point.sizeFactor;
         point.sizeFactor = diameter / depthSize;

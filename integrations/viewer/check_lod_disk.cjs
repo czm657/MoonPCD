@@ -252,6 +252,36 @@ async function holdRefinement(page) {
   await page.waitForFunction(() => typeof window.releaseView === 'function');
 }
 
+async function checkWorkerSurface(page) {
+  await holdRefinement(page);
+  const result = await page.evaluate(() => {
+    syncFrame();
+    const compute = sizeLodPoints;
+    let calls = 0;
+    sizeLodPoints = (...args) => { calls++; return compute(...args); };
+    try {
+      window.releaseView();
+      syncFrame();
+      const { points, width, height, size, zoom, enhance } = lodGeometry;
+      const reference = points.map(({ sx, sy, depth }) => ({ sx, sy, depth }));
+      compute(reference, width, height, size, zoom, true);
+      const equal = reference.every((p, i) => p.sizeFactor === points[i].sizeFactor &&
+        p.coreFactor === points[i].coreFactor && p.pixelCenter === points[i].pixelCenter &&
+        p.surfaceSupport === points[i].surfaceSupport);
+      const reused = calls === 0 && enhance && points === scene.points;
+      // Toggle coverage on the same records. An old worker footprint
+      // must not survive the change or cause another file read.
+      lodCoverage.click();
+      syncFrame();
+      const disabled = !lodGeometry.enhance && points.every(p => !p.coreFactor && !p.surfaceSupport);
+      lodCoverage.click();
+      syncFrame();
+      return { equal, reused, disabled, calls };
+    } finally { sizeLodPoints = compute; }
+  });
+  assert.deepEqual(result, { equal: true, reused: true, disabled: true, calls: 2 });
+}
+
 // Observe dispatch at the actual pointerup / reply boundary instead of
 // assuming a particular disk speed or frame rate on the CI machine.
 async function checkRotation(page, worker) {
@@ -279,6 +309,19 @@ async function checkRotation(page, worker) {
   async function drag(dx) {
     await page.mouse.move(x, y);
     await page.mouse.down();
+    await page.evaluate(() => {
+      syncFrame();
+      const render = depthRenderer.draw;
+      window.idleDraws = 0;
+      depthRenderer.draw = (...args) => { window.idleDraws++; return render(...args); };
+      window.restoreDraw = () => { depthRenderer.draw = render; };
+    });
+    await page.mouse.move(x + 2, y + 1);
+    assert.equal(await page.evaluate(() => {
+      syncFrame();
+      window.restoreDraw();
+      return window.idleDraws;
+    }), 0, 'A small pointer tremor must not redraw the full surface');
     await page.mouse.move(x + dx, y - 9, { steps: 3 });
     await page.evaluate(() => syncFrame());
     await page.mouse.up();
@@ -402,6 +445,16 @@ async function checkProgressive(page, worker) {
   assert.equal(preview.view, initial);
   assert.ok(preview.quick && preview.raw && preview.count > 0 && preview.count <= 18000);
   assert.ok(preview.visible > 5000, 'Depth-tested motion preview must not be blank');
+  assert.ok(await page.evaluate(() => {
+    // A motion frame has no fresh ID attachment. Force a click-quality
+    // pass on the provisional rows before any disk response can arrive.
+    syncFrame(true);
+    const p = scene.points.find(p => p.sx > 8 && p.sy > 8 && p.sx < 792 && p.sy < 512);
+    const i = p && pickPoint(p.sx, p.sy);
+    return !lodGeometry.quick && lodGeometry.points === scene.points && i != null &&
+      scene.data.getUint32(i * scene.info.stride + 17, true) === scene.info.indexes[i] &&
+      Math.hypot(scene.points[i].sx - p.sx, scene.points[i].sy - p.sy) < 10;
+  }), 'Picking after a quick frame must use the current projection');
   assert.deepEqual(await worker.evaluate(() => self.probe.ranges), [], 'Planning must not read the file');
   await page.evaluate(() => window.startRead());
   await waitView(page, initial, true);
@@ -477,7 +530,7 @@ async function exercise(page, filename, file) {
   assert.equal(base.lod.readBytes, 65536 + 2 * points * stride);
   assert.ok(base.ids.length < 65000);
   assert.equal(base.lod.extraReadBytes, 0);
-  await page.check('#lod-refine');
+  await checkWorkerSurface(page);
   await waitView(page, base.lod.viewId, true);
   const ranges = await worker.evaluate(() => self.probe.ranges.splice(0));
   const full = await snapshot(page, file, base.ids, ranges);
