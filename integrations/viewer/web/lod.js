@@ -754,6 +754,7 @@ function createLodViewer() {
 
   function stop(restore = true) {
     clearJob();
+    clearLodMesh();
     const old = state;
     state = null;
     control.checked = false;
@@ -921,6 +922,7 @@ function createLodViewer() {
     const summary = number.format(info.points) + ' 点 · 空间细节 · 本视图 ' + number.format(points.length) + ' 个原始点';
     scene.lod = { ...state.ready, viewId: interim ? scene.lod.viewId : message.id,
       preview: interim, prepared: Boolean(message.prepared), camera: message.camera.view, viewMs: message.ms ?? 0,
+      width: message.camera.width, height: message.camera.height,
       added: message.added ?? 0, extraReadBytes: message.extraReadBytes ?? 0, viewBytes: bytes.length + indexes.byteLength };
     Object.assign(scene, { info, data, points, summary, canvasOrder: null });
     // A forecast is consumed inside a rotating frame. Keep the controls

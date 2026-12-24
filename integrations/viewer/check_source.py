@@ -24,6 +24,8 @@ REQUIRED = {
     "integrations/viewer/web/full-edit.js", "integrations/viewer/check_full_edit.cjs",
     "integrations/viewer/check_lod.cjs", "integrations/viewer/check_lod_edges.cjs",
     "integrations/viewer/check_lod_render.cjs", "integrations/viewer/check_lod_disk.cjs",
+    "integrations/viewer/web/mesh.js", "integrations/viewer/check_mesh.cjs",
+    "integrations/viewer/check_mesh_browser.cjs",
     "integrations/viewer/make_report_demo.py", "integrations/viewer/check_spatial.cjs",
     "integrations/viewer/spark/build.cjs", "integrations/viewer/spark/package.json",
     "integrations/viewer/spark/package-lock.json", "integrations/viewer/spark/renderer.js",

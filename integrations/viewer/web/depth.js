@@ -202,6 +202,10 @@ function createDepthRenderer(onLoss) {
       gl_Position = vec4(p * 2. - 1., 0., 1.);
     }`;
   const compositeFragment = `
+    #ifdef MESH
+      uniform sampler2D meshColor;
+      uniform sampler2D meshDepth;
+    #endif
     uniform sampler2D colors;
     uniform sampler2D depths;
     uniform sampler2D ids;
@@ -347,6 +351,13 @@ function createDepthRenderer(onLoss) {
       vec4 color = texelFetch(colors, p, 0);
       vec3 rgb;
       float center;
+      #ifdef MESH
+        vec4 face = texelFetch(meshColor, p, 0);
+        if (face.a > 0. && color.a == 0.) {
+          rgb = face.rgb;
+          center = texelFetch(meshDepth, p, 0).r;
+        } else
+      #endif
       if (color.a == 0.) {
         // The marker occupies only empty pixels around a visible changed sprite.
         if (mark) {
@@ -374,6 +385,24 @@ function createDepthRenderer(onLoss) {
       } else {
         center = texelFetch(depths, p, 0).r;
         rgb = surfaceColor(p, color);
+        #ifdef MESH
+          // Only interpolate across a consistent surface. A nearer return or
+          // a high-contrast feature keeps the original point rendering.
+          if (face.a > 0.) {
+            float z = texelFetch(meshDepth, p, 0).r;
+            float tolerance = min(.004, 4. * depthPerPixel);
+            float weight = 1. - smoothstep(.35 * tolerance, tolerance, abs(z - center));
+            float contrast = length(face.rgb - rgb);
+            for (int i = 0; i < 4; i++) {
+              ivec2 q = clamp(p + directions[i] * int(ceil(pixelRatio)), ivec2(0), edge);
+              vec4 neighbor = texelFetch(colors, q, 0);
+              if (neighbor.a > 0.) contrast = max(contrast, length(neighbor.rgb - rgb));
+            }
+            weight *= 1. - smoothstep(.075, .25, contrast);
+            rgb = mix(rgb, face.rgb, weight * .85);
+            center = mix(center, z, weight);
+          }
+        #endif
       }
       if (strength == 0.) { rgba = vec4(rgb, 1.); return; }
       float response = 0.;
@@ -431,23 +460,32 @@ function createDepthRenderer(onLoss) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     if (unit === 3 && blendProgram) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.HALF_FLOAT, null);
   });
-  function composite(fit) {
-    const shader = program(compositeVertex, (fit ? '#define RECONSTRUCT\n' : '') + compositeFragment);
+  let centers;
+  function composite(fit, mesh = false) {
+    const defines = (fit ? '#define RECONSTRUCT\n' : '') + (mesh ? '#define MESH\n' : '');
+    const shader = program(compositeVertex, defines + compositeFragment);
     const location = name => gl.getUniformLocation(shader, name);
     gl.useProgram(shader);
     ['colors', 'depths', 'ids', 'sums'].forEach((name, unit) => gl.uniform1i(location(name), unit));
     const pass = { shader, strength: location('strength'), ratio: location('pixelRatio'), mark: location('mark'),
       depthPerPixel: location('depthPerPixel'), enhanced: location('enhanced'), blended: location('blended') };
+    if (mesh) {
+      gl.uniform1i(location('meshColor'), 5);
+      gl.uniform1i(location('meshDepth'), 6);
+    }
     if (fit) {
       // LOD has at most 65,000 records. Address projected centers by
       // their two-byte, zero-based point index, independent of viewport size.
-      pass.xy = new Float32Array(256 * 256 * 2);
+      if (!centers) {
+        centers = new Float32Array(256 * 256 * 2);
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, 256, 256);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      }
+      pass.xy = centers;
       pass.pixelToCss = location('pixelToCss');
-      gl.activeTexture(gl.TEXTURE4);
-      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, 256, 256);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.uniform1i(location('centers'), 4);
     }
     return pass;
@@ -502,7 +540,62 @@ function createDepthRenderer(onLoss) {
     return true;
   }
 
-  function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels, moving = false, fit = false) {
+  // The mesh has its own z-buffer and never writes to the point/ID targets.
+  // In LOD mode the spare normal attribute carries the unsnapped position.
+  function createMeshPass() {
+    const shader = program(`
+      layout(location=3) in vec4 projected;
+      layout(location=1) in vec3 shade;
+      out vec3 tint;
+      out float depth;
+      void main() {
+        depth = projected.z;
+        float w = 1. - .22 * depth;
+        gl_Position = vec4(projected.xy, -.5 * depth, 1.) * w;
+        tint = shade;
+      }`, `
+      in vec3 tint;
+      in float depth;
+      out vec4 rgba;
+      void main() {
+        rgba = vec4(tint, 1.);
+        gl_FragDepth = .5 - .25 * depth;
+      }`);
+    const target = gl.createFramebuffer(), elements = gl.createBuffer();
+    const attachments = [gl.createTexture(), gl.createTexture()];
+    const passes = [];
+    let width = 0, height = 0, previous;
+    return (indices, fit) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+      if (width !== layer.width || height !== layer.height) {
+        attachments.forEach((texture, i) => {
+          gl.activeTexture(gl.TEXTURE5 + i);
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texImage2D(gl.TEXTURE_2D, 0, i ? gl.DEPTH_COMPONENT24 : gl.RGBA8, layer.width, layer.height, 0,
+            i ? gl.DEPTH_COMPONENT : gl.RGBA, i ? gl.UNSIGNED_INT : gl.UNSIGNED_BYTE, null);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, i ? gl.DEPTH_ATTACHMENT : gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        });
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Incomplete mesh framebuffer');
+        width = layer.width;
+        height = layer.height;
+      }
+      gl.enable(gl.DEPTH_TEST);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(shader);
+      if (indices !== previous) {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+        previous = indices;
+      }
+      gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+      return passes[Number(fit)] ??= composite(fit, true);
+    };
+  }
+
+  let meshPass;
+  function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels, moving = false, fit = false, mesh = null) {
     if (gl.isContextLost()) throw new Error('WebGL context lost');
     resize(Math.round(width * ratio), Math.round(height * ratio));
     // Don't reallocate on each switch between the full LOD and a preview.
@@ -512,6 +605,7 @@ function createDepthRenderer(onLoss) {
       packed = new Float32Array(used);
     }
     const needsNormals = lighting || surfels;
+    const useMesh = mesh?.length && !needsNormals && !moving && !mark && view.zoom >= 2;
     if (needsNormals && normalPoints !== points) {
       normals = cachedSurfaceNormals(points);
       normalPoints = points;
@@ -544,9 +638,9 @@ function createDepthRenderer(onLoss) {
       packed[i++] = point.changed ? 1 : 0;
       packed[i++] = point.sizeFactor ?? 1;
       const normal = needsNormals ? normals[index] : zeroNormal;
-      packed[i++] = normal[0];
-      packed[i++] = normal[1];
-      packed[i++] = normal[2];
+      packed[i++] = useMesh ? 2 * point.sx / width - 1 : normal[0];
+      packed[i++] = useMesh ? 1 - 2 * point.sy / height : normal[1];
+      packed[i++] = useMesh ? point.depth : normal[2];
       const core = !needsNormals && point.coreFactor > 0 && point.coreFactor < point.sizeFactor
         ? point.coreFactor : 0;
       if (core) expanded = true;
@@ -600,14 +694,19 @@ function createDepthRenderer(onLoss) {
     const closeUp = enhanced && view.zoom >= 2 && !mark;
     const blended = closeUp && blendProgram
       ? accumulate(points, size, ratio, depthPerPixel) : false;
+    let pass = original;
+    if (useMesh) {
+      meshPass ??= createMeshPass();
+      pass = meshPass(mesh, closeUp && fit);
+    } else if (closeUp && fit && !moving) {
+      pass = reconstruction ??= composite(true);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindVertexArray(null);
     gl.disable(gl.DEPTH_TEST);
     // Keep the default shader and moving frames free of the extra
     // texture, compilation and neighborhood work.
-    let pass = original;
-    if (closeUp && fit && !moving) {
-      pass = reconstruction ??= composite(true);
+    if (pass.xy) {
       const xy = pass.xy;
       for (const point of points) {
         xy[2 * point.i] = point.sx;

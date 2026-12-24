@@ -76,6 +76,7 @@
         <label id="lod-refine-label" hidden title="放大到 2 倍后按视野补取真实记录。大文件每次最多补读 16 MiB，选点期间暂停。"><input id="lod-refine" type="checkbox" checked> 近景补载原始点</label>
         <label id="lod-coverage-label" hidden title="仅在四周有同层点支撑时放大点的显示范围，不增加原始记录"><input id="lod-coverage" type="checkbox" checked> 增强表面覆盖</label>
         <label id="lod-reconstruct-label" hidden title="开启增强表面覆盖后，放大到 2 倍并停稳，按同层邻点估计小缺口的颜色和深度。估计值仅用于显示，不参与拾取或导出。"><input id="lod-reconstruct" type="checkbox"> 局部表面重建（估计值，2 倍起）</label>
+        <label id="lod-mesh-label" hidden title="在同层原始点间插值颜色和深度。仅供查看，可能跨过真实空隙。拾取和导出仍用原始点。"><input id="lod-mesh" type="checkbox"> 局部三角网格（估计表面，2 倍起）</label>
         <output id="lod-status" role="status"></output>
       </div>
       <section id="edit-bar" aria-label="批量编辑" hidden>
@@ -184,6 +185,7 @@
           <input id="spark-edl" type="range" min="0" max="2.5" value="0.8" step="0.1" disabled>
         </div>
         <p id="render-status" role="status" hidden></p>
+        <p id="lod-mesh-status" role="status" hidden></p>
         <p id="spark-status" role="status" hidden></p>
         <label for="field">着色字段</label>
         <select id="field" disabled></select>
@@ -210,6 +212,7 @@
   <script><!-- DEPTH --></script>
   <script><!-- FULL_EDIT --></script>
   <script><!-- LOD --></script>
+  <script id="mesh-source" type="text/plain"><!-- MESH --></script>
   <script><!-- EDITOR --></script>
   <script><!-- SPATIAL --></script>
   <!-- SPARK -->

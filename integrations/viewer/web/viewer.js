@@ -13,6 +13,9 @@ const surfaceLight = byId('surface-light');
 const surfels = byId('surfels');
 const lodCoverage = byId('lod-coverage');
 const lodReconstruct = byId('lod-reconstruct');
+const meshControl = byId('lod-mesh');
+const meshStatus = byId('lod-mesh-status');
+let meshJob = null;
 const colorSide = byId('color-side');
 const markChanges = byId('mark-changes');
 const opensWithDiff = document.body.dataset.entry === 'road-diff';
@@ -65,6 +68,9 @@ function updateRendererControls() {
   const hideLod = !scene?.lod || renderMode.value !== 'depth';
   byId('lod-coverage-label').hidden = hideLod;
   byId('lod-reconstruct-label').hidden = hideLod;
+  byId('lod-mesh-label').hidden = hideLod;
+  meshControl.disabled = !lodCoverage.checked;
+  if (hideLod || !meshControl.checked || meshControl.disabled) clearLodMesh();
   lodReconstruct.disabled = !lodCoverage.checked;
   byId('spark-edl-control').hidden = renderMode.value !== 'spark';
   if (!sparkUnavailable) sparkStatus.hidden = renderMode.value !== 'spark';
@@ -723,6 +729,70 @@ function drawCanvasPoints(size, points = scene.points) {
   }
 }
 
+function clearLodMesh() {
+  if (meshJob) {
+    meshJob.worker?.terminate();
+    meshJob.lod.meshReady = false;
+    meshJob.lod.meshTriangles = 0;
+    meshJob = null;
+  }
+  meshStatus.hidden = true;
+}
+
+// One job per settled LOD snapshot. A new pose, resize or file invalidates
+// the topology. Shading and selection can reuse it without reading the PCD.
+function meshForView(eligible, width, height) {
+  const lod = scene.lod;
+  if (!eligible || !meshControl.checked || width !== lod.width || height !== lod.height) {
+    if (meshJob) clearLodMesh();
+    return null;
+  }
+  if (meshJob?.lod === lod) return meshJob.indices;
+  clearLodMesh();
+  const job = meshJob = { lod, worker: null, indices: null };
+  const start = performance.now();
+  const { points } = scene;
+  lod.meshReady = false;
+  meshStatus.textContent = '正在构建局部三角网格…';
+  meshStatus.hidden = false;
+  function finish(indices) {
+    if (job !== meshJob) return;
+    job.worker?.terminate();
+    job.worker = null;
+    if (scene?.lod !== lod) { clearLodMesh(); return; }
+    if (!(indices instanceof Uint16Array) || indices.length > 12 * points.length ||
+        indices.length % 3 || indices.some(i => i >= points.length)) {
+      meshStatus.textContent = '网格不可用，保留点云显示。';
+      return;
+    }
+    job.indices = indices;
+    lod.meshMs = Math.round(performance.now() - start);
+    lod.meshTriangles = indices.length / 3;
+    lod.meshReady = true;
+    meshStatus.textContent = indices.length
+      ? `估计表面 · ${number.format(lod.meshTriangles)} 个三角形 · 拾取和导出仅用原始点`
+      : '相邻点不足，保留点云显示。';
+    schedule();
+  }
+  try {
+    const xyz = new Float64Array(points.length * 3);
+    let i = 0;
+    for (const p of points) { xyz[i++] = p.sx; xyz[i++] = p.sy; xyz[i++] = p.depth; }
+    const source = byId('mesh-source').textContent + `
+      self.onmessage = ({ data: { xyz, width, height, zoom } }) => {
+        const indices = buildLodMesh(xyz, width, height, zoom);
+        self.postMessage(indices, [indices.buffer]);
+      };`;
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    try { job.worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+    job.worker.onmessage = event => finish(event.data);
+    job.worker.onerror = event => { event.preventDefault(); finish(null); };
+    job.worker.onmessageerror = () => finish(null);
+    job.worker.postMessage({ xyz, width, height, zoom: view.zoom }, [xyz.buffer]);
+  } catch { finish(null); }
+  return null;
+}
+
 function draw(_timestamp, precise = false) {
   lod.consider();
   frame = 0;
@@ -735,6 +805,7 @@ function draw(_timestamp, precise = false) {
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, width, height);
   if (!scene?.points.length || !width || !height) {
+    clearLodMesh();
     lodGeometry = null;
     return;
   }
@@ -808,14 +879,25 @@ function draw(_timestamp, precise = false) {
       // Picking can force a full ID pass during motion. Only estimate
       // surfaces when the final LOD records match the displayed pose.
       const pose = scene.lod?.camera;
-      const reconstruct = !quick && lodReconstruct.checked && lodCoverage.checked && renderMode.value === 'depth' &&
+      const settled = !quick && lodCoverage.checked && renderMode.value === 'depth' &&
         pose && !scene.lod.preview && !gesture?.moved && view.zoom >= 2 &&
         pose.zoom === view.zoom && pose.yaw === view.yaw && pose.pitch === view.pitch;
+      const mesh = meshForView(settled, width, height);
       const layer = depthRenderer.draw(drawPoints, width, height, dpr, size, Number(edl.value),
         markChanges.checked && scene.info.changedPoints > 0, view,
-        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked, quick, reconstruct);
+        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked, quick, settled && lodReconstruct.checked, mesh);
       context.drawImage(layer, 0, 0, width, height);
     } catch {
+      // A device may have enough memory for the point targets only.
+      // Retry without the optional mesh before falling back to Canvas.
+      if (meshJob?.indices?.length && meshControl.checked) {
+        meshControl.checked = false;
+        clearLodMesh();
+        meshStatus.textContent = '网格绘制失败，已关闭三角网格。';
+        meshStatus.hidden = false;
+        schedule();
+        return;
+      }
       canvasFallback();
     }
   }
@@ -1149,6 +1231,7 @@ surfaceLight.addEventListener('change', schedule);
 surfels.addEventListener('change', schedule);
 lodCoverage.addEventListener('change', updateRendererControls);
 lodReconstruct.addEventListener('change', schedule);
+meshControl.addEventListener('change', updateRendererControls);
 pointSize.addEventListener('input', () => {
   if (scene?.range?.dense) detailSize = pointSize.value;
   else regularSize = pointSize.value;
