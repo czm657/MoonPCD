@@ -42,6 +42,7 @@ let scene = null;
 let selected = new Set();
 let gesture = null;
 let frame = 0;
+let lodGeometry = null;
 let activeWorker = null;
 let request = 0;
 let depthRenderer;
@@ -210,6 +211,9 @@ let pendingName = '';
 function setRangeBusy(busy) {
   for (const control of rangeControls.elements) control.disabled = busy;
   editor.setBusy(busy);
+  // A full-file scan can finish without changing the camera or redrawing.
+  // Retry a detail view skipped while editing, respecting any selection.
+  if (!busy) lod.consider();
 }
 
 async function openCloud(name, sources, focus = -1, dense = false, review = null, transaction = null) {
@@ -294,6 +298,13 @@ function verifyDetail({ details, index }, focus, { info, bytes, before, flags })
 function originalColor(fields) {
   const channels = ['r', 'g', 'b'].map((letter, i) => fields.find(field => field.count === 1 &&
     ['U8', 'U16'].includes(field.type) && [letter, ['red', 'green', 'blue'][i]].includes(field.name.toLowerCase())));
+  if (channels.every(field => field?.type === 'U8')) {
+    const [r, g, b] = channels.map(field => field.offset);
+    return (data, stride, i) => {
+      const offset = i * stride;
+      return [data.getUint8(offset + r) / 255, data.getUint8(offset + g) / 255, data.getUint8(offset + b) / 255];
+    };
+  }
   if (channels.every(Boolean)) {
     return (data, stride, i) => channels.map(field => readValue(data, stride, i, field) / (field.type === 'U8' ? 255 : 65535));
   }
@@ -549,7 +560,9 @@ function recolor() {
     const useBefore = colorSide.value === 'before' && beforeRGB;
     for (const point of points) {
       point.rgb = useBefore ? beforeRGB(beforeData, info.stride, point.i) : rgb(data, info.stride, point.i);
-      point.shade = `rgb(${point.rgb.map(value => value * 255).join(',')})`;
+      // WebGL uses the numeric channels. Cache a CSS color only if the
+      // Canvas renderer needs it, including after a context loss.
+      point.shade = null;
     }
     byId('scale').style.background = 'linear-gradient(90deg, #f56862, #7acb62, #68a2ff)';
     byId('min').textContent = 'RGB';
@@ -657,6 +670,10 @@ function drawCanvasPoints(size, points = scene.points) {
   }
   for (const point of ordered) {
     const diameter = size * (1 + point.depth * .17) * (point.sizeFactor ?? 1);
+    if (point.shade === null) {
+      const [r, g, b] = point.rgb;
+      point.shade = `rgb(${r * 255},${g * 255},${b * 255})`;
+    }
     context.fillStyle = point.shade;
     context.fillRect(point.sx - diameter / 2, point.sy - diameter / 2, diameter, diameter);
   }
@@ -673,7 +690,10 @@ function draw() {
   }
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   context.clearRect(0, 0, width, height);
-  if (!scene?.points.length || !width || !height) return;
+  if (!scene?.points.length || !width || !height) {
+    lodGeometry = null;
+    return;
+  }
   const project = projection(width, height);
   drawGrid(project, scene.box);
   const size = Number(pointSize.value);
@@ -700,12 +720,23 @@ function draw() {
       sparkFallback(error);
     }
   }
-  if (renderMode.value !== 'spark' || !sparkLayer || selected.size || gesture?.box) {
-    for (const point of drawPoints) project(point.coord, point);
-  }
   if (scene.lod) {
     const enhance = lodCoverage.checked && renderMode.value === 'depth' && drawPoints === scene.points;
-    sizeLodPoints(drawPoints, width, height, size, view.zoom, enhance);
+    const { yaw, pitch, zoom } = view;
+    // Changes to shading and selection overlays reuse the projected
+    // positions and footprints from the same point set and camera.
+    if (lodGeometry?.points !== drawPoints || lodGeometry.width !== width || lodGeometry.height !== height ||
+        lodGeometry.yaw !== yaw || lodGeometry.pitch !== pitch || lodGeometry.zoom !== zoom ||
+        lodGeometry.size !== size || lodGeometry.enhance !== enhance) {
+      for (const point of drawPoints) project(point.coord, point);
+      sizeLodPoints(drawPoints, width, height, size, zoom, enhance);
+      lodGeometry = { points: drawPoints, width, height, yaw, pitch, zoom, size, enhance };
+    }
+  } else {
+    lodGeometry = null;
+    if (renderMode.value !== 'spark' || !sparkLayer || selected.size || gesture?.box) {
+      for (const point of drawPoints) project(point.coord, point);
+    }
   }
   if ((renderMode.value === 'depth' || (renderMode.value === 'spark' && !sparkLayer)) && depthRenderer) {
     try {
@@ -973,9 +1004,13 @@ canvas.addEventListener('pointerup', event => {
   if (gesture?.id !== event.pointerId) return;
   const last = gesture;
   gesture = null;
-  if (last.moved && last.box && editor.fullBox()) {
+  if (last.moved && !last.box) {
+    lod.consider(true);
+  } else if (last.moved && last.box && editor.fullBox()) {
     if (last.full) selectFullBox(event.offsetX, event.offsetY, last);
-  } else if (!last.moved || last.box) select(event.offsetX, event.offsetY, last.moved ? last : null, last.mode);
+  } else {
+    select(event.offsetX, event.offsetY, last.moved ? last : null, last.mode);
+  }
   schedule();
 });
 canvas.addEventListener('lostpointercapture', () => { gesture = null; schedule(); });
@@ -984,6 +1019,9 @@ canvas.addEventListener('wheel', event => {
   if (gesture?.full) return;
   const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
   zoom(Math.exp(-event.deltaY * multiplier * .0015));
+  // Start coalescing at the input event, even if the previous frame is
+  // still rendering. Repeated wheel ticks must not shorten the quiet time.
+  lod.consider();
 }, { passive: false });
 canvas.addEventListener('keydown', event => {
   if (gesture?.full) return;

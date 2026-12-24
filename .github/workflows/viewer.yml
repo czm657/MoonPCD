@@ -40,7 +40,11 @@ jobs:
           node integrations/viewer/check_full_edit.cjs
           node integrations/viewer/check_lod.cjs
           LOD_MIB=128 node integrations/viewer/check_lod.cjs
+          node integrations/viewer/check_lod_disk.cjs
           node integrations/viewer/check_lod_edges.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_report.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_spatial.cjs
           node integrations/viewer/check_pages.cjs
+      - name: Check Gaussian surface estimation without downloading the optional renderer
+        working-directory: _build/review/src
+        run: node integrations/viewer/spark/check_surface.mjs

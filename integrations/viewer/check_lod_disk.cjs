@@ -1,0 +1,432 @@
+'use strict';
+
+// Offline integration test. Use LOD_VIEWER to target a separate HTML build.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright-core');
+
+const build = path.resolve(process.env.LOD_VIEWER || path.join(__dirname, '../../_build/moonpcd-viewer.html'));
+const report = path.resolve(process.env.LOD_REPORT || path.join(__dirname, '../../_build/phase11-test'));
+const MiB = 1024 ** 2;
+const points = 850013, stride = 84;
+const header = Buffer.from([
+  'VERSION 0.7', 'FIELDS label z y x id stamp payload', 'SIZE 1 4 4 8 4 8 1',
+  'TYPE U F F F U F U', 'COUNT 1 1 1 1 1 1 55', 'WIDTH ' + points, 'HEIGHT 1',
+  'VIEWPOINT 2 -3 7 1 0 0 0', 'POINTS ' + points, 'DATA binary', '',
+].join('\n'));
+
+function makeCloud() {
+  const file = Buffer.alloc(header.length + points * stride);
+  header.copy(file);
+  for (let id = 0, pos = header.length; id < points; id++, pos += stride) {
+    // Permute a 1024² grid into a small central patch, with dense stripes
+    // that move in/out of the viewport on a quarter turn. The first two
+    // records pin the range preview and the tree to the same [-1,1] box.
+    const j = Math.imul(id, 567403) & 1048575;
+    let x = (j % 1024 - 511.5) / 4096, y = ((j >> 10) - 511.5) / 4096;
+    if (id % 32 < 2) x = y = id % 2 ? 1 : -1;
+    else if (id % 8 === 2) x = .22 + x / 4;
+    else if (id % 8 === 3) y = .22 + y / 4;
+    if (id % 997 === 73) x = NaN;
+    file[pos] = id % 251;
+    file.writeFloatLE(-0, pos + 1);
+    file.writeFloatLE(y, pos + 5);
+    file.writeDoubleLE(x, pos + 9);
+    file.writeUInt32LE(id, pos + 17);
+    file.writeDoubleLE(1 + id * Number.EPSILON, pos + 21);
+    for (let k = 29; k < stride; k++) file[pos + k] = (j + k * 37) & 255;
+  }
+  return file;
+}
+
+async function open(page, file, count) {
+  await page.locator('#file').setInputFiles(file);
+  await page.waitForFunction(n => (scene?.info.points === n && !editor.inputBusy()) ||
+    !document.querySelector('#notice').hidden, count, { timeout: 90000 });
+  assert.ok(await page.isHidden('#notice'), await page.textContent('#notice'));
+}
+
+async function enable(page) {
+  const [worker] = await Promise.all([page.waitForEvent('worker'), page.check('#lod-enable')]);
+  await page.waitForFunction(() => scene.lod || document.querySelector('#lod-status').textContent.includes('未应用'),
+    null, { timeout: 180000 });
+  assert.ok(await page.evaluate(() => Boolean(scene.lod)), await page.textContent('#lod-status'));
+  assert.ok(await page.isVisible('#lod-refine'), 'Large binary files should offer on-demand refinement');
+  assert.equal(await page.isChecked('#lod-refine'), false, 'Disk reads must be opt-in');
+  // Instrument only the post-build reads. Leave the original File and its
+  // bytes intact, including during the two full passes used for indexing.
+  await worker.evaluate(() => {
+    self.probe = { ranges: [], short: false };
+    const slice = File.prototype.slice;
+    File.prototype.slice = function(start, ...rest) {
+      const blob = slice.call(this, start, ...rest);
+      const read = blob.arrayBuffer.bind(blob);
+      blob.arrayBuffer = async () => {
+        const bytes = await read();
+        self.probe.ranges.push([start, bytes.byteLength]);
+        if (self.probe.pause) await self.probe.pause();
+        if (self.probe.short) {
+          self.probe.short = false;
+          return bytes.slice(0, -1);
+        }
+        return bytes;
+      };
+      return blob;
+    };
+  });
+  return worker;
+}
+
+async function waitView(page, before, added) {
+  await page.waitForFunction(({ before, added }) => scene.lod?.viewId > before &&
+    (scene.lod.added > 0) === added, { before, added });
+}
+
+async function snapshot(page, file, base = null, ranges = []) {
+  const { ids, bytes, lod, count, width, height } = await page.evaluate(() => {
+    const records = new Uint8Array(scene.data.buffer, scene.data.byteOffset, scene.data.byteLength);
+    let binary = '';
+    for (let i = 0; i < records.length; i += 16384) {
+      binary += String.fromCharCode(...records.subarray(i, i + 16384));
+    }
+    return { ids: Array.from(scene.info.indexes), bytes: btoa(binary), lod: scene.lod, count: scene.info.count,
+      width: canvas.clientWidth, height: canvas.clientHeight };
+  });
+  const records = Buffer.from(bytes, 'base64');
+  assert.deepEqual([width, height, lod.camera.zoom, lod.camera.pitch], [800, 520, 5, Math.PI / 2]);
+  assert.equal(lod.cacheBytes, 0);
+  const maxTreeBytes = Math.min(262144, Math.floor(32 * MiB / stride)) * stride;
+  assert.ok(lod.dispersedBytes <= 12 * MiB && lod.dispersedBytes + maxTreeBytes <= 32 * MiB);
+  assert.equal(ids.length, count);
+  assert.ok(count > 0 && count <= 65000 && records.length <= 8 * MiB);
+  assert.ok(lod.viewBytes <= 8 * MiB);
+  assert.equal(records.length, count * stride);
+  assert.equal(lod.added, base ? ids.length - base.length : 0);
+  const original = new Set(base);
+  const cachedCount = lod.dispersedBytes / stride;
+  const cached = new Set();
+  if (base) {
+    for (let i = 0; i < cachedCount; i++) {
+      const start = Math.floor(i * points / cachedCount), end = Math.floor((i + 1) * points / cachedCount);
+      const mixed = Math.imul(i + 1, 0x9e3779b1);
+      const phase = Math.imul(mixed ^ (mixed >>> 16), 0x85ebca6b);
+      const fraction = ((phase ^ (phase >>> 13)) >>> 0) / 4294967296;
+      cached.add(start + Math.floor(fraction * (end - start)));
+    }
+  }
+  let retained = 0, cachedOnly = 0;
+  const c = Math.cos(lod.camera.yaw), s = Math.sin(lod.camera.yaw);
+  for (const [i, id] of ids.entries()) {
+    assert.ok(Number.isInteger(id) && id >= 0 && id < points && (!i || id > ids[i - 1]), 'Invalid ID ' + id);
+    const pos = header.length + id * stride;
+    assert.ok(records.subarray(i * stride, (i + 1) * stride).equals(file.subarray(pos, pos + stride)),
+      'Changed source bytes at point ' + id);
+    const x = file.readDoubleLE(pos + 9), y = file.readFloatLE(pos + 5);
+    assert.ok(Number.isFinite(x), 'NaN point ' + id);
+    if (!base) continue;
+    if (original.has(id)) { retained++; continue; }
+    // Independent projection for z=0, pitch=pi/2 and known normalization.
+    const sx = 400 + (c * x - s * y) * 1440, sy = 249.6 + (s * x + c * y) * 1440;
+    assert.ok(sx >= 0 && sx < 800 && sy >= 0 && sy < 520, 'Off-screen addition ' + id);
+    if (!ranges.some(([start, size]) => start <= pos && pos + stride <= start + size)) {
+      assert.ok(cached.has(id), 'Added point outside the dispersed sample and actual file reads ' + id);
+      cachedOnly++;
+    }
+  }
+  assert.equal(retained, original.size, 'Dropped original representatives');
+  if (base) {
+    const read = ranges.reduce((n, [, size]) => n + size, 0);
+    assert.ok(read > 0 && read <= 16 * MiB);
+    assert.equal(lod.extraReadBytes, read, 'Reported bytes must match the actual disk reads');
+  }
+  return { ids, lod, cachedOnly };
+}
+
+// Pause one in-flight slice. A cancellation should stop scheduling new
+// reads even if the first batch has not completely returned yet.
+async function cancelRead(page, worker, before, completeReads) {
+  await worker.evaluate(() => {
+    self.probe.started = new Promise(start => {
+      self.probe.pause = () => new Promise(resume => {
+        delete self.probe.pause;
+        const timer = setTimeout(resume, 5000);
+        self.addEventListener('message', ({ data }) => {
+          if (data.cancel !== undefined) { clearTimeout(timer); resume(); }
+        }, { once: true });
+        start();
+      });
+    });
+  });
+  await page.check('#lod-refine');
+  await worker.evaluate(() => Promise.race([self.probe.started,
+    new Promise((_, reject) => setTimeout(() => reject(Error('No file read started')), 10000))]));
+  await page.uncheck('#lod-refine');
+  await waitView(page, before, false);
+  const reads = await worker.evaluate(() => self.probe.ranges.splice(0).length);
+  assert.ok(reads > 0 && reads < completeReads, 'Cancellation must stop the remaining reads');
+  return reads;
+}
+
+// Hold a genuine completed result at the UI boundary. Replaying it after a
+// user action tests stale replies without depending on browser or disk speed.
+async function holdRefinement(page) {
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(...args) {
+      if (args[0]?.camera) {
+        Worker.prototype.postMessage = send;
+        const receive = this.onmessage;
+        this.onmessage = event => {
+          if (event.data.kind !== 'view' || !event.data.added) return receive.call(this, event);
+          this.onmessage = receive;
+          window.releaseView = () => {
+            delete window.releaseView;
+            receive.call(this, event);
+          };
+        };
+      }
+      return send.apply(this, args);
+    };
+  });
+  await page.check('#lod-refine');
+  await page.waitForFunction(() => typeof window.releaseView === 'function');
+}
+
+// Observe dispatch at the actual pointerup / reply boundary instead of
+// assuming a particular disk speed or frame rate on the CI machine.
+async function checkRotation(page, worker) {
+  await holdRefinement(page);
+  await worker.evaluate(() => { self.probe.ranges.length = 0; });
+  const initial = await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    const log = window.rotationLog = { views: [], cancels: [], releases: [] };
+    Worker.prototype.postMessage = function(message, ...rest) {
+      if (message.camera) log.views.push({ id: message.id, view: message.camera.view });
+      if (message.cancel !== undefined) log.cancels.push(message.cancel);
+      return send.call(this, message, ...rest);
+    };
+    const released = () => log.releases.push(log.views.length);
+    canvas.addEventListener('pointerup', released);
+    log.restore = () => {
+      canvas.removeEventListener('pointerup', released);
+      Worker.prototype.postMessage = send;
+      delete window.rotationLog;
+    };
+    return scene.lod.viewId;
+  });
+  const canvasBox = await page.locator('#canvas').boundingBox();
+  const x = canvasBox.x + 400, y = canvasBox.y + 260;
+  async function drag(dx) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y - 9, { steps: 3 });
+    await page.evaluate(() => syncFrame());
+    await page.mouse.up();
+  }
+  async function verify(n) {
+    await page.waitForFunction(n => window.rotationLog.views.length >= n &&
+      scene.lod.viewId === window.rotationLog.views[n - 1].id, n);
+    const result = await page.evaluate(() => {
+      const { lod, info, data } = scene;
+      return { sent: window.rotationLog.views.length, requested: window.rotationLog.views.at(-1).view,
+        shown: lod.camera, view, count: info.count, bytes: lod.extraReadBytes,
+        intact: info.indexes.every((id, i) => data.getUint32(i * info.stride + 17, true) === id) };
+    });
+    assert.equal(result.sent, n);
+    assert.deepEqual(result.requested, result.view);
+    assert.deepEqual(result.shown, result.view);
+    assert.ok(result.count > 0 && result.count <= 65000 && result.intact);
+    assert.ok(result.bytes > 0 && result.bytes <= 16 * MiB);
+    assert.equal(await worker.evaluate(() => self.probe.ranges.splice(0).reduce((n, r) => n + r[1], 0)), result.bytes);
+  }
+
+  // Two turns while an old response is held must queue only the last pose.
+  await drag(38);
+  await drag(-22);
+  const drained = await page.evaluate(() => {
+    const log = window.rotationLog;
+    window.releaseView();
+    return [scene.lod.viewId, log.cancels.length, log.releases, log.views.length];
+  });
+  assert.deepEqual(drained, [initial, 1, [0, 0], 1]);
+  await verify(1);
+  await drag(51);
+  assert.deepEqual(await page.evaluate(() => window.rotationLog.releases), [0, 0, 2]);
+  await verify(2);
+
+  // Advance the first wheel timer after another zoom but before the next
+  // animation frame. It must not issue a read for the obsolete zoom level.
+  const duringWheel = await page.evaluate(() => {
+    const wheel = () => canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -13, cancelable: true }));
+    let fire;
+    const delay = window.setTimeout;
+    try {
+      window.setTimeout = fn => { fire = fn; return 0; };
+      wheel();
+    } finally { window.setTimeout = delay; }
+    if (!fire) throw Error('The wheel should start coalescing before the next frame');
+    zoom(1.01);
+    fire();
+    wheel();
+    wheel();
+    return window.rotationLog.views.length;
+  });
+  assert.equal(duringWheel, 2, 'Wheel events should coalesce without loading an intermediate pose');
+  await verify(3);
+  await page.evaluate(() => window.rotationLog.restore());
+}
+
+async function checkBalancing(page) {
+  const result = await page.evaluate(() => {
+    const layout = { slots: 8, rows: 1, total: 80 };
+    const base = Array.from({ length: 16 }, (_, i) => i);
+    const coords = new Float64Array(layout.total * 3).fill(NaN);
+    [24, 26, 28].forEach((block, i) => { coords[3 * block] = i + 1; });
+    const pixel = {};
+    const screen = {
+      density: Uint32Array.of(120, 4, 4, 4),
+      tiles: new Int32Array(base.length),
+      place: x => { pixel.x = x; },
+      visible: p => Number.isFinite(p.x),
+      pixel,
+      tile: p => p.x,
+    };
+    // The source windows with sparse coverage have no current tree
+    // representatives. Their index-pass hints must still prioritize them.
+    const windows = lodWindows({ points: 80 }, base, layout, { coords, perWindow: 1 }, screen);
+    // A cluster of early rows occupies the first screen cell. Every empty
+    // cell can receive a point even though an ID-based sample would miss some.
+    const candidates = Int32Array.from({ length: 8 }, (_, i) => i + 100);
+    const cells = Uint32Array.of(0, 0, 0, 0, 0, 1, 2, 3);
+    const selected = lodBalancedSelection(candidates, cells, 8, 3, {
+      occupied: Uint32Array.of(8, 0, 0, 0),
+    });
+    return { windows: windows.map(w => w.first), selected: Array.from(selected) };
+  });
+  assert.equal(new Set(result.windows).size, 8);
+  assert.ok([24, 26, 28].every(id => result.windows.includes(id)), 'Window budget missed sparse hinted areas');
+  assert.deepEqual(result.selected, [105, 106, 107], 'Concentrated rows crowded out empty screen cells');
+}
+
+async function exercise(page, filename, file) {
+  await page.goto(pathToFileURL(build).href);
+  await page.waitForFunction(() => scene?.info.points && !editor.inputBusy());
+  await checkBalancing(page);
+  await page.addStyleTag({ content: '#canvas { width: 800px; height: 520px }' });
+  await open(page, filename, points);
+  const overview = await page.evaluate(() => {
+    if (!scene.range) throw Error('Expected the large file range preview');
+    view = { yaw: 0, pitch: Math.PI / 2, zoom: 5 };
+    schedule();
+    return Array.from(scene.info.indexes);
+  });
+  const worker = await enable(page);
+  const base = await snapshot(page, file);
+  assert.ok(base.ids.length < 65000);
+  assert.equal(base.lod.extraReadBytes, 0);
+  await page.check('#lod-refine');
+  await waitView(page, base.lod.viewId, true);
+  const ranges = await worker.evaluate(() => self.probe.ranges.splice(0));
+  const full = await snapshot(page, file, base.ids, ranges);
+  assert.ok(full.cachedOnly > 0, 'Expected points from outside the contiguous read windows');
+  await page.uncheck('#lod-refine');
+  await waitView(page, full.lod.viewId, false);
+  const restored = await snapshot(page, file);
+  assert.deepEqual(restored.ids, base.ids);
+  assert.equal(restored.lod.extraReadBytes, 0);
+  assert.deepEqual(await worker.evaluate(() => self.probe.ranges), []);
+
+  const cancelledReads = await cancelRead(page, worker, restored.lod.viewId, ranges.length);
+  const afterCancel = await snapshot(page, file);
+  assert.deepEqual(afterCancel.ids, base.ids);
+
+  // A full-file scan can hold the editor lock when a worker reply arrives.
+  // The reply must be discarded, then retried without another camera event.
+  await holdRefinement(page);
+  const locked = await page.evaluate(() => {
+    setRangeBusy(true);
+    window.releaseView();
+    return scene.lod.viewId;
+  });
+  assert.equal(locked, afterCancel.lod.viewId);
+  assert.ok(await worker.evaluate(() => self.probe.ranges.splice(0).length > 0));
+  await page.evaluate(() => setRangeBusy(false));
+  await waitView(page, locked, true);
+  const resumed = await snapshot(page, file, base.ids, await worker.evaluate(() => self.probe.ranges.splice(0)));
+  assert.deepEqual(resumed.ids, full.ids);
+  await page.uncheck('#lod-refine');
+  await waitView(page, resumed.lod.viewId, false);
+  const restoredViewId = await page.evaluate(() => scene.lod.viewId);
+
+  // Rotation swaps the two stripes' visibility. Compare each view
+  // against its own set of original representatives.
+  await page.evaluate(() => { view.yaw = Math.PI / 2; schedule(); });
+  await waitView(page, restoredViewId, false);
+  const turned = await snapshot(page, file);
+  assert.equal(turned.lod.camera.yaw, Math.PI / 2);
+  assert.deepEqual(await worker.evaluate(() => self.probe.ranges), []);
+  await page.check('#lod-refine');
+  await waitView(page, turned.lod.viewId, true);
+  const turns = await worker.evaluate(() => self.probe.ranges.splice(0));
+  const rotated = await snapshot(page, file, turned.ids, turns);
+  await page.uncheck('#lod-refine');
+  await waitView(page, rotated.lod.viewId, false);
+  assert.deepEqual((await snapshot(page, file)).ids, turned.ids);
+
+  await worker.evaluate(() => { self.probe.short = true; });
+  await page.check('#lod-refine');
+  await page.locator('#lod-status').filter({ hasText: '短读' }).waitFor();
+  assert.equal(await worker.evaluate(() => self.probe.short), false);
+  assert.ok(await page.isChecked('#lod-enable'));
+  assert.deepEqual((await snapshot(page, file)).ids, turned.ids);
+  await checkRotation(page, worker);
+  await page.uncheck('#lod-enable');
+
+  await enable(page);
+  await holdRefinement(page);
+  await page.uncheck('#lod-enable');
+  await page.evaluate(() => window.releaseView());
+  assert.ok(await page.isHidden('#lod-refine'));
+  assert.equal(await page.evaluate(() => scene.lod), undefined);
+  assert.deepEqual(await page.evaluate(() => Array.from(scene.info.indexes)), overview);
+
+  await enable(page);
+  await holdRefinement(page);
+  const replacement = Buffer.from('VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\n' +
+    'WIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n-7 0 0\n7 0 0\n');
+  await open(page, { name: path.basename(filename), mimeType: 'application/octet-stream', buffer: replacement }, 2);
+  await page.evaluate(() => window.releaseView());
+  assert.deepEqual(await page.evaluate(() => [scene.info.count, scene.data.getFloat32(0, true), !!scene.lod]),
+    [2, -7, false]);
+  return { points, fileBytes: file.length, overview: overview.length, original: base.ids.length,
+    refined: full.ids.length, added: full.lod.added, cacheBytes: full.lod.cacheBytes, reads: ranges.length,
+    extraReadBytes: full.lod.extraReadBytes, dispersedBytes: full.lod.dispersedBytes, cachedOnly: full.cachedOnly,
+    recordBytes: full.ids.length * stride,
+    cancelledReads, resumedPoints: resumed.ids.length, rotatedOriginal: turned.ids.length, rotatedAdded: rotated.lod.added,
+    rotatedReadBytes: rotated.lod.extraReadBytes };
+}
+
+(async () => {
+  fs.mkdirSync(report, { recursive: true });
+  const filename = path.join(report, 'shuffled-' + process.pid + '.pcd');
+  const file = makeCloud();
+  assert.ok(file.length > 64 * MiB);
+  fs.writeFileSync(filename, file, { flag: 'wx' });
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, args: ['--enable-unsafe-swiftshader'] });
+    const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 840 }, deviceScaleFactor: 1 });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (/^https?:/.test(request.url())) errors.push(request.url()); });
+    const result = await exercise(page, filename, file);
+    assert.deepEqual(errors, []);
+    fs.writeFileSync(path.join(report, 'lod-disk.json'), JSON.stringify(result, null, 2) + '\n');
+    console.log('Disk LOD, short read, rotation release, wheel, toggle, cancellation and same-name replacement passed', result);
+  } finally {
+    await browser?.close();
+    fs.unlinkSync(filename);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

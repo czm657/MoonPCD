@@ -264,7 +264,9 @@ async function compare(browser, reference, file, n, label, synthetic, angles = [
       if (detail) await ready(page);
       if (i && synthetic) {
         assert.equal(await page.evaluate(() => scene.lod.cacheBytes), 0, 'Large files must not be copied into the close-up cache');
-        assert.ok(await page.isHidden('#lod-refine'));
+        assert.ok(await page.isVisible('#lod-refine'));
+        assert.ok(!(await page.isChecked('#lod-refine')), 'Disk reads require the close-up toggle');
+        assert.equal(await page.evaluate(() => scene.lod.extraReadBytes), 0);
       }
       if (!i && !process.env.LOD_BASELINE) {
         await page.uncheck('#lod-coverage');
@@ -540,6 +542,7 @@ async function checkMixedAxes(browser) {
 
 (async () => {
   const reference = process.env.LOD_BASELINE || build;
+  if (stage) fs.mkdirSync(stage, { recursive: true });
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonpcd-lod-'));
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN,
     args: ['--enable-unsafe-swiftshader', '--js-flags=--expose-gc'] });

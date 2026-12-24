@@ -419,9 +419,23 @@ function createDepthRenderer(onLoss) {
       normalPoints = points;
     }
     let i = 0, expanded = false, enhanced = false;
+    const scaleX = layer.width / width, scaleY = layer.height / height;
     for (const [index, point] of points.entries()) {
-      packed[i++] = 2 * point.sx / width - 1;
-      packed[i++] = 1 - 2 * point.sy / height;
+      let x = 2 * point.sx / width - 1, y = 1 - 2 * point.sy / height;
+      if (point.pixelCenter && !point.coreFactor) {
+        // At a pixel corner a tiny circular sprite can miss every fragment.
+        // Use the same physical pixel as pick(), leaving the projection and
+        // source untouched. Preserve larger disks that cover the center.
+        const px = point.sx * scaleX, py = point.sy * scaleY;
+        const cx = Math.floor(px) + .5, cy = Math.floor(py) + .5;
+        const diameter = size * ratio * (1 + point.depth * .17) * point.sizeFactor;
+        if (ratio <= 1 || diameter <= 1 || (px - cx) ** 2 + (py - cy) ** 2 > .25 * diameter ** 2) {
+          x = 2 * cx / layer.width - 1;
+          y = 1 - 2 * cy / layer.height;
+        }
+      }
+      packed[i++] = x;
+      packed[i++] = y;
       packed[i++] = point.depth;
       packed[i++] = point.rgb[0];
       packed[i++] = point.rgb[1];

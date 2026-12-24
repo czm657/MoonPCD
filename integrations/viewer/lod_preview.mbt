@@ -29,6 +29,7 @@ pub fn lod_session(prefix : Bytes, size : Double) -> Preview {
     let limit = file.meta.points
       .min(262144)
       .min(33554432 / file.meta.layout.stride)
+    info["recordLimitBytes"] = ToJson::to_json(limit * file.meta.layout.stride)
     let mut scanned = 0
     let mut bounds : @pcd.SpatialBounds? = None
     let mut builder : @pcd.LodBuilder? = None

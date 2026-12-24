@@ -16,9 +16,9 @@ const grid = { cols: 112, rows: 64, step: 6, x0: 66.25, y0: 68.25 };
 const single = { x: 766.25, y: 248.25 };
 const front = 0xf59d58, back = 0x60c3ed, isolated = 0xaff274;
 
-function fixture() {
+function fixture(layout = grid) {
   const { width, height, zoom } = camera;
-  const { cols, rows, step, x0, y0 } = grid;
+  const { cols, rows, step, x0, y0 } = layout;
   const scale = Math.min(width * .36, height * .60) * zoom;
   // Two off-screen anchors fix the normalization at the origin with span 2.
   const records = [[-1, -1, -1, 0], [1, 1, 1, 0]];
@@ -57,7 +57,7 @@ function fixture() {
   }
   const header = Buffer.from(['VERSION 0.7', 'FIELDS x y z rgb id', 'SIZE 4 4 4 4 4',
     'TYPE F F F U U', 'WIDTH ' + records.length, 'HEIGHT 1', 'POINTS ' + records.length, 'DATA binary', ''].join('\n'));
-  return { count: records.length, probes, file: { name: 'slotted.pcd',
+  return { count: records.length, probes, layout, file: { name: 'slotted.pcd',
     mimeType: 'application/octet-stream', buffer: Buffer.concat([header, bytes]) } };
 }
 
@@ -135,6 +135,75 @@ function measure({ camera, grid, single, probes, front, back, isolated, image })
     image: image ? target.toDataURL().split(',')[1] : null };
 }
 
+// Exercise both sentinels, empty spans, equal-depth ties and the precision
+// needed to distinguish nearby surfaces. No large GPU canvas is required.
+function checkSupportGrid() {
+  const points = [
+    { sx: 3847, sy: 2167, depth: -.25 },
+    { sx: -8, sy: -8, depth: .25 },
+    { sx: 0, sy: 0, depth: 1 },
+    { sx: 1, sy: 1, depth: 1 + Number.EPSILON },
+    { sx: .5, sy: .5, depth: 1 + Number.EPSILON },
+    { sx: 3848, sy: 2167, depth: 1 },
+    { sx: NaN, sy: 0, depth: 1 },
+  ];
+  while (points.length < 65000) points.push(points[2]);
+  const { offsets, sampleX, sampleY, sampleDepth, pad, cols, occluding } = lodSupportGrid(points, 3840, 2160, 3);
+  const k = pad * cols + pad;
+  const near = { sx: 1.2, sy: 1.1, depth: .4 };
+  const far = { sx: 1.8, sy: 1.4, depth: -.2 };
+  const adjacent = { sx: .7, sy: .3, depth: .3 };
+  const flags = rows => Array.from(lodSupportGrid(rows, 16, 16, 3).occluding);
+  return {
+    ranges: [offsets[0], offsets[1], offsets[k], offsets[k + 1], offsets.at(-2), offsets.at(-1)],
+    samples: [0, 1, 2].map(i => [sampleX[i], sampleY[i], sampleDepth[i]]),
+    // All three returns share a grid cell. Only two share a screen pixel.
+    flags: [flags([near, adjacent, far]), flags([far, adjacent, near]),
+      flags([near, adjacent]), flags([near, { ...far, depth: .399 }])],
+    bytes: offsets.byteLength + sampleX.byteLength + sampleY.byteLength + sampleDepth.byteLength + occluding.byteLength,
+  };
+}
+
+// Exercise the full range of subpixel offsets. The odd viewport dimensions
+// also check pick alignment when the physical layer is rounded at 125%.
+function checkSinglePixels() {
+  const width = 639, height = 637, zoom = 5, size = 2.4;
+  const points = [];
+  for (let u = 0; u < 32; u++) for (let v = 0; v < 32; v++) {
+    points.push({ sx: 10 + 20 * u + (u + .5) / 32, sy: 10 + 20 * v + (v + .5) / 32,
+      depth: 0, i: points.length, rgb: [1, 0, 0] });
+  }
+  const original = points.map(({ sx, sy }) => [sx, sy]);
+  sizeLodPoints(points, width, height, size, zoom, true);
+  const stats = [1, 1.25, 2].map(ratio => {
+    const layer = depthRenderer.draw(points, width, height, ratio, size, 0, false,
+      { zoom, yaw: 0, pitch: 0 }, false, false);
+    const target = document.createElement('canvas');
+    target.width = layer.width;
+    target.height = layer.height;
+    const ctx = target.getContext('2d');
+    ctx.drawImage(layer, 0, 0);
+    const data = ctx.getImageData(0, 0, layer.width, layer.height).data;
+    let painted = 0, centers = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i]) painted++;
+    for (const [sx, sy] of original) {
+      const x = Math.floor(sx * (layer.width / width)), y = Math.floor(sy * (layer.height / height));
+      if (data[(y * layer.width + x) * 4 + 3]) centers++;
+    }
+    for (const i of [0, 1, 5, 16, 31, 32, 33, 63, 100, 496, 528, 900, 1000, 1023]) {
+      if (depthRenderer.pick(...original[i], width, height, .25) !== i) {
+        throw Error('Wrong point at subpixel sample ' + i + ' at scale ' + ratio);
+      }
+    }
+    return { ratio, painted, centers };
+  });
+  sizeLodPoints(points, width, height, size, zoom, false);
+  if (points.some((p, i) => p.pixelCenter || p.sx !== original[i][0] || p.sy !== original[i][1])) {
+    throw Error('Point projection or alignment flag survived the coverage toggle');
+  }
+  return stats;
+}
+
 async function capture(browser, src, sample, label) {
   const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 840 }, deviceScaleFactor: 1 });
   try {
@@ -143,6 +212,14 @@ async function capture(browser, src, sample, label) {
     page.on('request', request => { if (/^https?:/.test(request.url())) errors.push(request.url()); });
     await page.goto(pathToFileURL(path.resolve(src)).href);
     await page.waitForFunction(() => scene?.info.points && !editor.inputBusy());
+    if (label === 'candidate') {
+      const grid4k = await page.evaluate(checkSupportGrid);
+      assert.deepEqual(grid4k.ranges, [0, 1, 1, 2, 2, 3]);
+      assert.deepEqual(grid4k.samples, [[-8, -8, .25], [1, 1, 1 + Number.EPSILON], [3847, 2167, -.25]]);
+      assert.deepEqual(grid4k.flags, [[1, 0, 0], [0, 0, 1], [0, 0], [0, 0]]);
+      assert.ok(grid4k.bytes < 10 * 1024 ** 2, '4K support grid exceeded 10 MiB');
+      console.log('4K support grid bytes:', grid4k.bytes);
+    }
     await page.addStyleTag({ content: '#canvas { width: 800px; height: 520px }' });
     await page.locator('#file').setInputFiles(sample.file);
     await page.waitForFunction(n => scene?.info.points === n && !editor.inputBusy(), sample.count);
@@ -157,8 +234,15 @@ async function capture(browser, src, sample, label) {
     await page.check('#lod-enable');
     await page.waitForFunction(zoom => scene.lod?.camera.zoom === zoom, camera.zoom);
     const { ids, image, ...metrics } = await page.evaluate(measure, {
-      camera, grid, single, front, back, isolated, probes: sample.probes, image: Boolean(report),
+      camera, grid: sample.layout, single, front, back, isolated, probes: sample.probes, image: Boolean(report),
     });
+    if (label === 'candidate') {
+      metrics.subpixels = await page.evaluate(checkSinglePixels);
+      for (const { ratio, centers, painted } of metrics.subpixels) {
+        assert.equal(centers, 1024, 'Missing sparse points at scale ' + ratio);
+        if (ratio === 1) assert.equal(painted, centers, 'Single-pixel returns must stay compact');
+      }
+    }
     if (image) fs.writeFileSync(path.join(report, 'edges-' + label + '.png'), Buffer.from(image, 'base64'));
     assert.deepEqual(errors, []);
     assert.deepEqual(ids, Array.from({ length: sample.count - 2 }, (_, i) => i + 2));
@@ -177,7 +261,13 @@ async function capture(browser, src, sample, label) {
     const sample = fixture();
     const before = baseline ? await capture(browser, baseline, sample, 'baseline') : null;
     const after = await capture(browser, viewer, sample, 'candidate');
-    const result = JSON.stringify({ width: camera.width, height: camera.height, pitchPx: grid.step, before, after }, null, 2);
+    // Unlike the aligned plate, the edge of this one crosses pixel corners.
+    const shifted = { ...grid, step: 6.2, x0: 49.21, y0: 61.15 };
+    const fractional = await capture(browser, viewer, fixture(shifted), 'fractional');
+    assert.equal(fractional.slot6 + fractional.slot12 + fractional.foregroundLeak +
+      fractional.rearThroughPanel + fractional.outside, 0, 'Fractional projection crossed a real boundary');
+    const result = JSON.stringify({ width: camera.width, height: camera.height, pitchPx: grid.step, before, after,
+      fractional: { layout: shifted, ...fractional } }, null, 2);
     console.log(result);
     if (report) fs.writeFileSync(path.join(report, 'edges.json'), result + '\n');
     assert.equal(after.slotCenter, 0, 'The center strips of the 6 px and 12 px slots must stay clear');
@@ -185,9 +275,10 @@ async function capture(browser, src, sample, label) {
     assert.ok(after.singlePixels >= 1 && after.singlePixels <= 6, 'Isolated return must stay compact');
     assert.equal(after.outside, 0, 'Expanded sprites leaked outside free edges');
     assert.equal(after.foregroundLeak, 0, 'Front panel leaked onto the rear surface');
+    assert.equal(after.rearThroughPanel, 0, 'Background returns must not peek through the raised panel');
     // CI may have only the current build. A disabled enhancement leaves
     // about 89% of this regular 6 px test grid uncovered.
-    assert.ok(after.holes + after.wrongLayer < after.interior / 2, 'Most of the test plate must have the correct layer');
+    assert.ok(after.holes + after.wrongLayer < after.interior * .025, 'Keep the two-layer plate at least 97.5% covered');
     if (before) {
       assert.equal(before.interior, after.interior);
       assert.ok(after.wrongLayer <= before.wrongLayer, 'Do not expose more of the rear layer');

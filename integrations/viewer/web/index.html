@@ -73,7 +73,7 @@
       </div>
       <div class="viewer-lod">
         <label id="lod-label" hidden><input id="lod-enable" type="checkbox"> 随视图加载空间细节</label>
-        <label id="lod-refine-label" hidden title="放大到 2 倍后，按视野补取真实记录，保留原始点号。选点期间暂停更新。"><input id="lod-refine" type="checkbox" checked> 近景补载原始点</label>
+        <label id="lod-refine-label" hidden title="放大到 2 倍后按视野补取真实记录。大文件每次最多补读 16 MiB，选点期间暂停。"><input id="lod-refine" type="checkbox" checked> 近景补载原始点</label>
         <label id="lod-coverage-label" hidden title="仅在四周有同层点支撑时放大点的显示范围，不增加原始记录"><input id="lod-coverage" type="checkbox" checked> 增强表面覆盖</label>
         <output id="lod-status" role="status"></output>
       </div>
