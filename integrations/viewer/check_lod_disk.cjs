@@ -252,6 +252,58 @@ async function holdRefinement(page) {
   await page.waitForFunction(() => typeof window.releaseView === 'function');
 }
 
+async function checkSurfaceBands(page) {
+  await page.evaluate(async () => {
+    // Fractional seams cut straight through the fine and coarse grids.
+    // Include coincident foreground returns and both viewport margins.
+    const points = Array.from({ length: 33000 }, (_, i) => ({
+      sx: (i % 220) * 3.1 - 4, sy: Math.floor(i / 220) * 3.5 - 3, depth: .002 * (i % 5),
+    }));
+    for (let i = 0; i < 33000; i += 17) points.push({ ...points[i], depth: .34 });
+    const workers = [], replies = [];
+    const parallel = lodSurfacePool(8, url => {
+      const w = new Worker(url);
+      const lane = workers.length;
+      replies.push(0);
+      w.addEventListener('message', () => replies[lane]++);
+      workers.push(w);
+      return w;
+    });
+    let attempts = 0, serialSpawns = 0;
+    const blocked = lodSurfacePool(8, () => { attempts++; throw Error('Unavailable'); });
+    const serial = lodSurfacePool(2, () => { serialSpawns++; throw Error('Unexpected helper'); });
+    try {
+      for (const height of [517, 509]) {
+        const args = [points, 663, height, 2.4, 4];
+        const reference = lodFootprints(...args);
+        for (const run of [parallel, blocked, serial]) {
+          const actual = await run(...args);
+          for (const key of ['flags', 'factors']) {
+            if (actual[key].length !== reference[key].length ||
+                !actual[key].every((v, i) => v === reference[key][i])) throw Error('Band mismatch in ' + key);
+          }
+        }
+      }
+      if (workers.length !== 4 || replies.some(n => n !== 2)) throw Error('Expected two replies per band');
+      if (attempts !== 1 || serialSpawns) throw Error('Unexpected retry or low-core worker');
+      let stopped = 0;
+      const stalled = lodSurfacePool(8, () => ({ postMessage() {}, terminate() { stopped++; } }));
+      const pending = stalled(points, 663, 517, 2.4, 4);
+      stalled.cancel();
+      if (await pending !== null || stopped !== 4) throw Error('A cancelled surface stayed active');
+      // Advance the watchdog without relying on the speed of the test host.
+      const timer = window.setTimeout;
+      let fire, fallback;
+      try {
+        window.setTimeout = fn => { fire = fn; return 0; };
+        fallback = stalled(points, 663, 517, 2.4, 4);
+      } finally { window.setTimeout = timer; }
+      fire();
+      if ((await fallback).flags.length !== points.length || stopped !== 8) throw Error('No serial recovery');
+    } finally { workers.forEach(w => w.terminate()); }
+  });
+}
+
 async function checkWorkerSurface(page) {
   await holdRefinement(page);
   const result = await page.evaluate(() => {
@@ -380,6 +432,22 @@ async function checkRotation(page, worker) {
 }
 
 async function checkBalancing(page) {
+  const delays = await page.evaluate(() => {
+    const history = { gaps: [] };
+    return [0, 16, 32, 48, 89, 164, 400, 416].map(t => lodWheelDelay(history, t));
+  });
+  assert.deepEqual(delays, [110, 110, 110, 68, 88, 110, 110, 110]);
+  // IDs 3 and 100 belong to both exclusion lists. A full jump to the
+  // second window must not drop the following non-overlapping exclusions.
+  const candidates = await page.evaluate(() => {
+    const windows = [{ first: 1, count: 6 }, { first: 99, count: 6 }];
+    const batch = lodCandidates(windows, { stride: 1 }, { info: { indexes: [3, 5, 100, 104] } },
+      () => () => {}, { visible: () => true, cell: () => 0 },
+      { ids: Int32Array.of(3, 4, 47, 100, 102), count: 5 });
+    for (const window of windows) batch.gather(window);
+    return Array.from(batch.candidates.subarray(0, batch.available));
+  });
+  assert.deepEqual(candidates, [4, 47, 102, 1, 2, 6, 99, 101, 103]);
   const result = await page.evaluate(() => {
     const layout = { slots: 8, rows: 1, total: 80 };
     const base = Array.from({ length: 16 }, (_, i) => i);
@@ -516,6 +584,7 @@ async function exercise(page, filename, file) {
   await page.goto(pathToFileURL(build).href);
   await page.waitForFunction(() => scene?.info.points && !editor.inputBusy());
   await checkBalancing(page);
+  await checkSurfaceBands(page);
   await page.addStyleTag({ content: '#canvas { width: 800px; height: 520px }' });
   const cachedBuild = await checkCachedBuild(page, file);
   await open(page, filename, points);

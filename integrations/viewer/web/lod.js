@@ -256,10 +256,10 @@ function lodCandidates(windows, info, result, reader, screen, dispersed) {
   const capacity = windows.reduce((sum, w) => sum + w.count, dispersed?.count ?? 0);
   const candidates = new Int32Array(capacity);
   const cells = new Uint32Array(capacity);
-  let available = 0, cursor = 0, kept = 0;
-  function gather({ first, count, bytes, ids, bounds, groupSize }) {
+  let available = 0;
+  function gatherCached({ count, bytes, ids, bounds, groupSize }) {
     const read = reader(bytes, place);
-    let nextGroup = bounds ? 0 : count;
+    let nextGroup = bounds ? 0 : count, cursor = 0;
     for (let i = 0; i < count; i++) {
       if (i === nextGroup) {
         nextGroup = Math.min(count, i + groupSize);
@@ -270,13 +270,9 @@ function lodCandidates(windows, info, result, reader, screen, dispersed) {
           continue;
         }
       }
-      const id = ids ? ids[i] : first + i;
+      const id = ids[i];
       while (cursor < base.length && base[cursor] < id) cursor++;
       if (base[cursor] === id) continue;
-      if (!ids && dispersed) {
-        while (kept < dispersed.count && dispersed.ids[kept] < id) kept++;
-        if (dispersed.ids[kept] === id) continue;
-      }
       read(i * stride);
       if (visible(pixel)) {
         candidates[available] = id;
@@ -284,8 +280,36 @@ function lodCandidates(windows, info, result, reader, screen, dispersed) {
       }
     }
   }
-  if (dispersed) gather(dispersed);
-  cursor = 0;
+  // Contiguous windows can be far apart. Seek both ordered lists once
+  // per window, then only advance on a hit, including overlapping IDs.
+  function lowerBound(ids, first) {
+    let lo = 0, hi = ids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (ids[mid] < first) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function gather({ first, count, bytes }) {
+    const read = reader(bytes, place);
+    let cursor = lowerBound(base, first), kept = dispersed ? lowerBound(dispersed.ids, first) : 0;
+    let skip = base[cursor] ?? Infinity, seen = dispersed?.ids[kept] ?? Infinity;
+    const end = first + count;
+    for (let id = first; id < end; id++) {
+      if (id === skip || id === seen) {
+        if (id === skip) skip = base[++cursor] ?? Infinity;
+        if (id === seen) seen = dispersed.ids[++kept] ?? Infinity;
+        continue;
+      }
+      read((id - first) * stride);
+      if (visible(pixel)) {
+        candidates[available] = id;
+        cells[available++] = cell(pixel);
+      }
+    }
+  }
+  if (dispersed) gatherCached(dispersed);
   return { candidates, cells, gather, get available() { return available; } };
 }
 
@@ -349,6 +373,123 @@ function lodDraft(batch, screen, rows, stride, limit) {
     bytes.set(rows.bytes.subarray(row * stride, (row + 1) * stride), i * stride);
   }
   return { indexes, bytes };
+}
+
+// The index worker owns these helpers. They see projected coordinates
+// only, never the file, point IDs, or attributes used by the editor.
+function lodFootprints(points, width, height, size, zoom) {
+  sizeLodPoints(points, width, height, size, zoom, true);
+  const factors = new Float64Array(points.length * 2), flags = new Uint8Array(points.length);
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    factors[2 * i] = p.sizeFactor;
+    factors[2 * i + 1] = p.coreFactor;
+    flags[i] = (p.surfaceSupport ? 1 : 0) | (p.pixelCenter ? 2 : 0);
+  }
+  return { factors, flags };
+}
+
+function runSurfaceWorker() {
+  const points = [];
+  self.onmessage = ({ data: { xyz, width, height, size, zoom } }) => {
+    points.length = xyz.length / 3;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i] ??= { sx: 0, sy: 0, depth: 0, sizeFactor: 1, coreFactor: 0,
+        surfaceSupport: false, pixelCenter: false };
+      p.sx = xyz[3 * i];
+      p.sy = xyz[3 * i + 1];
+      p.depth = xyz[3 * i + 2];
+    }
+    const result = lodFootprints(points, width, height, size, zoom);
+    self.postMessage(result, [result.factors.buffer, result.flags.buffer]);
+  };
+}
+
+function lodSurfacePool(cores, spawn) {
+  const workers = [];
+  let disabled = false, interrupt = null;
+  function stop() {
+    for (const worker of workers) worker.terminate();
+    workers.length = 0;
+  }
+  function start(n) {
+    const script = [lodSupportGrid, lodSupport, sizeLodPoints, lodFootprints,
+      '(' + runSurfaceWorker + ')();'].join('\n');
+    const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
+    try {
+      while (workers.length < n) workers.push(spawn(url));
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  async function run(points, width, height, size, zoom) {
+    // Limit replicated grids on large screens and keep small views local.
+    const n = Math.min(4, Math.floor(cores / 2),
+      Math.floor(8400000 / (width * height)));
+    const count = points.length;
+    if (!disabled && n >= 2 && zoom >= 2 && count >= 30000 && height >= 256 &&
+        points.every(p => Number.isFinite(p.sy))) {
+      let timer;
+      try {
+        if (workers.length < n) start(n);
+        // Keep each band in source order and include neighbors across
+        // both seams. An 8px tile and either adjacent tile fit in 16px.
+        // Global coordinates preserve rounding and equal-depth tie breaks.
+        const slots = new Int32Array(count), lanes = new Uint8Array(count);
+        const jobs = workers.slice(0, n).map((worker, lane) => {
+          const lo = lane === 0 ? -Infinity : height * lane / n;
+          const hi = lane === n - 1 ? Infinity : height * (lane + 1) / n;
+          let rows = 0;
+          for (const p of points) if (p.sy >= lo - 16 && p.sy < hi + 16) rows++;
+          const xyz = new Float64Array(rows * 3);
+          let j = 0;
+          for (let i = 0; i < count; i++) {
+            const p = points[i];
+            if (!(p.sy >= lo - 16 && p.sy < hi + 16)) continue;
+            if (p.sy >= lo && p.sy < hi) {
+              lanes[i] = lane;
+              slots[i] = j;
+            }
+            xyz[3 * j] = p.sx;
+            xyz[3 * j + 1] = p.sy;
+            xyz[3 * j + 2] = p.depth;
+            j++;
+          }
+          return new Promise((resolve, reject) => {
+            worker.onmessage = event => resolve(event.data);
+            worker.onerror = event => { event.preventDefault(); reject(event); };
+            worker.onmessageerror = reject;
+            worker.postMessage({ xyz, width, height, size, zoom }, [xyz.buffer]);
+          });
+        });
+        // A superseded pose must not wait on a stalled helper. Discard
+        // all lanes together so a late reply cannot enter the next view.
+        const abort = new Promise((resolve, reject) => {
+          interrupt = () => resolve(null);
+          timer = setTimeout(() => reject(Error('Surface timeout')), 3000);
+        });
+        const bands = await Promise.race([Promise.all(jobs), abort]);
+        if (!bands) { stop(); return null; }
+        const factors = new Float64Array(count * 2), flags = new Uint8Array(count);
+        for (let i = 0; i < count; i++) {
+          const band = bands[lanes[i]], j = slots[i];
+          factors[2 * i] = band.factors[2 * j];
+          factors[2 * i + 1] = band.factors[2 * j + 1];
+          flags[i] = band.flags[j];
+        }
+        return { factors, flags };
+      } catch {
+        // Nested workers may be unavailable or blocked by a local policy.
+        disabled = true;
+        stop();
+      } finally {
+        clearTimeout(timer);
+        interrupt = null;
+      }
+    }
+    return lodFootprints(points, width, height, size, zoom);
+  }
+  run.cancel = () => interrupt?.();
+  return run;
 }
 
 function runLodWorker(decoder, getters) {
@@ -462,6 +603,7 @@ function runLodWorker(decoder, getters) {
   // Search for same-layer neighbors off the UI thread. Reuse projection
   // objects and transfer just the resulting footprints (17 bytes/point).
   const projected = [];
+  const surfaceFor = lodSurfacePool(navigator.hardwareConcurrency || 1, url => new Worker(url));
   function footprints(camera, bytes, count) {
     const { width, height, view, size, normal: { center, span, magnitude } } = camera;
     const project = cameraProjection(width, height, view);
@@ -474,15 +616,7 @@ function runLodWorker(decoder, getters) {
     });
     for (; i < count; i++) readRow(i * index.info.stride);
     projected.length = count;
-    sizeLodPoints(projected, width, height, size, view.zoom, true);
-    const factors = new Float64Array(count * 2), flags = new Uint8Array(count);
-    for (i = 0; i < count; i++) {
-      const point = projected[i];
-      factors[2 * i] = point.sizeFactor;
-      factors[2 * i + 1] = point.coreFactor;
-      flags[i] = (point.surfaceSupport ? 1 : 0) | (point.pixelCenter ? 2 : 0);
-    }
-    return { factors, flags };
+    return surfaceFor(projected, width, height, size, view.zoom);
   }
 
   self.onmessage = async ({ data }) => {
@@ -490,6 +624,7 @@ function runLodWorker(decoder, getters) {
       clearTimeout(planTimer);
       if (data.cancel !== undefined) {
         cancelled = Math.max(cancelled, data.cancel);
+        surfaceFor.cancel();
         prepared = null;
       } else if (data.file) {
         await build(data.file);
@@ -575,7 +710,11 @@ function runLodWorker(decoder, getters) {
         const bytes = detail?.bytes ?? result.bytes;
         const transfer = [ids.buffer];
         if (bytes.byteLength) transfer.push(bytes.buffer);
-        const surface = data.camera.enhance ? footprints(data.camera, bytes, ids.length) : null;
+        const surface = data.camera.enhance ? await footprints(data.camera, bytes, ids.length) : null;
+        if (cancelled >= data.id) {
+          self.postMessage({ kind: 'cancelled', id: data.id });
+          return;
+        }
         if (surface) transfer.push(surface.factors.buffer, surface.flags.buffer);
         self.postMessage({ kind: 'view', id: data.id, camera: data.camera, indexes: ids,
           bytes, surface, added: detail?.added ?? 0, extraReadBytes, warning,
@@ -583,6 +722,20 @@ function runLodWorker(decoder, getters) {
       }
     } catch (e) { self.postMessage({ kind: 'error', error: e.message }); }
   };
+}
+
+// A lone wheel tick and slow scrolling retain the full quiet period.
+// Shorten it only after three consecutive short intervals, leaving room
+// for one delayed tick. File I/O never starts in the preparation pass.
+function lodWheelDelay(history, now) {
+  const gap = now - history.at;
+  history.at = now;
+  if (!(gap > 0 && gap < 110)) history.gaps.length = 0;
+  else {
+    history.gaps.push(gap);
+    if (history.gaps.length > 3) history.gaps.shift();
+  }
+  return history.gaps.length < 3 ? 110 : Math.min(110, Math.max(68, 2 * Math.max(...history.gaps) + 6));
 }
 
 function createLodViewer() {
@@ -660,7 +813,7 @@ function createLodViewer() {
     state.worker.postMessage({ forecast: predicted });
   }
 
-  function consider(requestNow = false) {
+  function consider(requestNow = false, wheel = false) {
     if (!state?.ready || state.scene !== scene) return;
     const snapshot = camera(), token = key(snapshot), busy = locked();
     // Consume a forecast on the next input frame. Rendering on every
@@ -699,7 +852,9 @@ function createLodViewer() {
       current.worker.postMessage({ id, camera: snapshot });
     }
     if (immediate) return dispatch();
+    let quiet = 110;
     if (scene.lod && snapshot.refine && current.ready.dispersedBytes) {
+      if (wheel) quiet = lodWheelDelay(current.wheel ??= { gaps: [] }, performance.now());
       current.worker.postMessage({ id, prepare: snapshot });
     }
     timer = setTimeout(() => {
@@ -712,7 +867,7 @@ function createLodViewer() {
         return;
       }
       dispatch();
-    }, 110);
+    }, quiet);
   }
 
   function present(message) {
@@ -817,6 +972,9 @@ function createLodViewer() {
       ${lodSupportGrid}
       ${lodSupport}
       ${sizeLodPoints}
+      ${lodFootprints}
+      ${runSurfaceWorker}
+      ${lodSurfacePool}
       (${runLodWorker})(exports, ${JSON.stringify(getters)});`;
     const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
     try {

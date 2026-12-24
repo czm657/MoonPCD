@@ -12,6 +12,7 @@ const sparkEdlEnabled = byId('spark-edl-enabled');
 const surfaceLight = byId('surface-light');
 const surfels = byId('surfels');
 const lodCoverage = byId('lod-coverage');
+const lodReconstruct = byId('lod-reconstruct');
 const colorSide = byId('color-side');
 const markChanges = byId('mark-changes');
 const opensWithDiff = document.body.dataset.entry === 'road-diff';
@@ -61,7 +62,10 @@ if (sparkEdition) {
 
 function updateRendererControls() {
   byId('edl-control').hidden = renderMode.value !== 'depth';
-  byId('lod-coverage-label').hidden = !scene?.lod || renderMode.value !== 'depth';
+  const hideLod = !scene?.lod || renderMode.value !== 'depth';
+  byId('lod-coverage-label').hidden = hideLod;
+  byId('lod-reconstruct-label').hidden = hideLod;
+  lodReconstruct.disabled = !lodCoverage.checked;
   byId('spark-edl-control').hidden = renderMode.value !== 'spark';
   if (!sparkUnavailable) sparkStatus.hidden = renderMode.value !== 'spark';
   schedule();
@@ -801,9 +805,15 @@ function draw(_timestamp, precise = false) {
   }
   if ((renderMode.value === 'depth' || (renderMode.value === 'spark' && !sparkLayer)) && depthRenderer) {
     try {
+      // Picking can force a full ID pass during motion. Only estimate
+      // surfaces when the final LOD records match the displayed pose.
+      const pose = scene.lod?.camera;
+      const reconstruct = !quick && lodReconstruct.checked && lodCoverage.checked && renderMode.value === 'depth' &&
+        pose && !scene.lod.preview && !gesture?.moved && view.zoom >= 2 &&
+        pose.zoom === view.zoom && pose.yaw === view.yaw && pose.pitch === view.pitch;
       const layer = depthRenderer.draw(drawPoints, width, height, dpr, size, Number(edl.value),
         markChanges.checked && scene.info.changedPoints > 0, view,
-        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked, quick);
+        !scene.lod && surfaceLight.checked, !scene.lod && surfels.checked, quick, reconstruct);
       context.drawImage(layer, 0, 0, width, height);
     } catch {
       canvasFallback();
@@ -1093,8 +1103,8 @@ canvas.addEventListener('wheel', event => {
   const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
   zoom(Math.exp(-event.deltaY * multiplier * .0015));
   // Start coalescing at the input event, even if the previous frame is
-  // still rendering. Repeated wheel ticks must not shorten the quiet time.
-  lod.consider();
+  // still rendering. Each tick restarts the quiet period for this pose.
+  lod.consider(false, true);
 }, { passive: false });
 canvas.addEventListener('keydown', event => {
   if (gesture?.full) return;
@@ -1137,7 +1147,8 @@ sparkEdl.addEventListener('input', () => {
 });
 surfaceLight.addEventListener('change', schedule);
 surfels.addEventListener('change', schedule);
-lodCoverage.addEventListener('change', schedule);
+lodCoverage.addEventListener('change', updateRendererControls);
+lodReconstruct.addEventListener('change', schedule);
 pointSize.addEventListener('input', () => {
   if (scene?.range?.dense) detailSize = pointSize.value;
   else regularSize = pointSize.value;

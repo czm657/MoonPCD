@@ -236,6 +236,94 @@ function checkSinglePixels() {
   return stats;
 }
 
+// Drop one sample per 6 x 6 patch on a sloping, irregularly spaced plate.
+// Compare the actual WebGL layers, including EDL and a color gradient.
+function checkSurfaceGaps() {
+  const width = 208, height = 192, zoom = 2, size = 1, step = 2.5;
+  const cx = width / 2 + .25, cy = height / 2 + .25;
+  const points = [];
+  for (let j = -12; j <= 12; j++) for (let i = -12; i <= 12; i++) {
+    if (i % 6 === 0 && j % 6 === 0) continue;
+    const x = (i + .25 * Math.sin(17 * i + 5 * j)) * step;
+    const y = (j + .25 * Math.cos(3 * i - 13 * j)) * step;
+    points.push({ sx: cx + x, sy: cy + y, depth: (.35 * x + .15 * y) / (width * .36 * zoom),
+      rgb: [.68 + x / 150, .52 + y / 150, .21], i: points.length });
+  }
+  sizeLodPoints(points, width, height, size, zoom, true);
+  const target = document.createElement('canvas');
+  const ctx = target.getContext('2d', { willReadFrequently: true });
+  function render(rows, ratio, fit, magnification = zoom, moving = false, mark = false) {
+    const layer = depthRenderer.draw(rows, width, height, ratio, size, .8, mark,
+      { zoom: magnification, yaw: 0, pitch: 0 }, false, false, moving, fit);
+    target.width = layer.width;
+    target.height = layer.height;
+    ctx.drawImage(layer, 0, 0);
+    return new Uint32Array(ctx.getImageData(0, 0, target.width, target.height).data.buffer);
+  }
+  for (const args of [[1.99], [zoom, true], [zoom, false, true]]) {
+    const off = render(points, 1, false, ...args), on = render(points, 1, true, ...args);
+    if (off.some((pixel, i) => pixel !== on[i])) throw Error('Unexpected estimates outside a static close-up');
+  }
+  // At 133% the framebuffer width rounds up and its height rounds down.
+  const results = [1, 1.25, 1.33, 2].map(ratio => {
+    const off = render(points, ratio, false), on = render(points, ratio, true);
+    let holes = 0, recovered = 0, missingCell = 0;
+    for (let k = 0; k < off.length; k++) {
+      if (off[k]) {
+        if (on[k] !== off[k]) throw Error('Reconstruction changed a previously visible pixel');
+        continue;
+      }
+      const x = (k % target.width + .5) * width / target.width;
+      const y = (Math.floor(k / target.width) + .5) * height / target.height;
+      if (on[k] && !points.some(p => (p.sx - x) ** 2 + (p.sy - y) ** 2 <= 9)) {
+        throw Error('Estimate farther than 3 CSS pixels from the nearest projected return');
+      }
+      const u = (x - cx) / step, v = (y - cy) / step;
+      if (Math.max(Math.abs(u), Math.abs(v)) > 9) continue;
+      holes++;
+      if (!on[k]) continue;
+      if (!recovered && depthRenderer.pick(x, y, width, height, .1) !== null) throw Error('Estimate acquired an ID');
+      recovered++;
+      if (Math.max(Math.abs(u - 6 * Math.round(u / 6)), Math.abs(v - 6 * Math.round(v / 6))) <= .5) missingCell++;
+    }
+    if (!missingCell || recovered < .25 * holes) throw Error('Failed to recover supported gaps at scale ' + ratio);
+    return { ratio, holes, recovered, missingCell };
+  });
+  // The same tiny gap must remain open across a depth jump, a color
+  // boundary or a non-planar neighborhood. A few original cores without
+  // enlarged footprints also exercise the old four-ray rejection path.
+  const around = (a, b, sizeFactor) => [[a, 0], [-a, 0], [0, a], [0, -a], [b, b], [-b, -b], [-b, b], [b, -b]]
+    .map(([x, y], i) => ({ sx: cx + .25 + x, sy: cy + .25 + y, i, depth: 0,
+      sizeFactor, surfaceSupport: i === 0, rgb: [.7, .4, .2] }));
+  const ring = around(2, 1, 1);
+  const center = rows => render(rows, 1, true, 5)[width * Math.floor(cy) + Math.floor(cx)];
+  if (!center(ring)) throw Error('Missing core-supported estimate');
+  if (center(ring.map(p => ({ ...p, depth: p.sx > cx ? .45 : 0 })))) throw Error('Joined different depths');
+  if (center(ring.map(p => ({ ...p, depth: p.i < 4 ? .014 : 0 })))) throw Error('Ignored plane residual');
+  if (center(ring.map(p => p.sx > cx ? { ...p, rgb: [.1, .8, .5] } : p))) throw Error('Joined different colors');
+  if (center(around(4, 3, 5))) throw Error('Large footprints stood in for nearby source centers');
+  return results;
+}
+
+async function checkSelectedRecord(page, sample, toggle) {
+  const { x, y, id } = sample.probes[1]; // foreground with a coincident rear return
+  await page.locator('#canvas').click({ position: { x, y } });
+  const selectedIds = () => page.evaluate(() => Array.from(selected, i => scene.info.indexes[i]));
+  assert.deepEqual(await selectedIds(), [id]);
+  await toggle.uncheck();
+  assert.deepEqual(await selectedIds(), [id]);
+  await toggle.check();
+  assert.deepEqual(await selectedIds(), [id]);
+  await page.click('#edit-keep');
+  await page.waitForFunction(() => scene.info.points === 1 && !editor.inputBusy());
+  assert.ok(await toggle.isHidden(), 'Reconstruction must be hidden outside LOD');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#edit-save')]);
+  const saved = fs.readFileSync(await download.path());
+  const marker = 'DATA binary\n';
+  const start = sample.file.buffer.indexOf(marker) + marker.length + id * 20;
+  assert.deepEqual(saved.subarray(saved.indexOf(marker) + marker.length), sample.file.buffer.subarray(start, start + 20));
+}
+
 async function capture(browser, src, sample, label) {
   const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 840 }, deviceScaleFactor: 1 });
   try {
@@ -266,10 +354,32 @@ async function capture(browser, src, sample, label) {
     }, camera.zoom);
     await page.check('#lod-enable');
     await page.waitForFunction(zoom => scene.lod?.camera.zoom === zoom, camera.zoom);
-    const { ids, image, ...metrics } = await page.evaluate(measure, {
+    const options = {
       camera, grid: sample.layout, single, front, back, isolated, probes: sample.probes, image: Boolean(report),
-    });
+    };
+    const { ids, image, ...metrics } = await page.evaluate(measure, options);
+    if (label !== 'baseline') {
+      const toggle = page.locator('#lod-reconstruct');
+      assert.ok(await toggle.isVisible() && !await toggle.isChecked(), 'Reconstruction must be opt-in');
+      await toggle.check();
+      const fitted = await page.evaluate(measure, { ...options, image: false });
+      assert.deepEqual(fitted.ids, ids);
+      assert.deepEqual(fitted.camera, metrics.camera);
+      for (const key of ['wrongLayer', 'outside', 'slot6', 'slot12', 'foregroundLeak', 'rearThroughPanel']) {
+        assert.equal(fitted[key], 0, 'Local estimates crossed a boundary: ' + key);
+      }
+      assert.equal(fitted.singlePixels, metrics.singlePixels);
+      assert.equal(fitted.occludedCenters, metrics.occludedCenters);
+      assert.ok(fitted.holes < metrics.holes, 'Reconstruction should reduce gaps without changing IDs');
+      metrics.reconstructedHoles = fitted.holes;
+      await page.uncheck('#lod-coverage');
+      assert.ok(await toggle.isDisabled());
+      await page.check('#lod-coverage');
+      assert.ok(await toggle.isEnabled());
+      if (label === 'candidate') await checkSelectedRecord(page, sample, toggle);
+    }
     if (label === 'candidate') {
+      metrics.gaps = await page.evaluate(checkSurfaceGaps);
       metrics.subpixels = await page.evaluate(checkSinglePixels);
       for (const { ratio, centers, painted } of metrics.subpixels) {
         assert.equal(centers, 1024, 'Missing sparse points at scale ' + ratio);
@@ -315,8 +425,9 @@ async function capture(browser, src, sample, label) {
     if (before) {
       assert.equal(before.interior, after.interior);
       assert.ok(after.wrongLayer <= before.wrongLayer, 'Do not expose more of the rear layer');
-      assert.ok(after.holes < before.holes, 'Expected fewer uncovered interior pixels at the same source IDs');
-      assert.ok(after.holes + after.wrongLayer < before.holes + before.wrongLayer,
+      assert.ok(after.holes <= before.holes, 'Default surface coverage regressed');
+      assert.ok(after.reconstructedHoles < before.holes, 'Expected fewer uncovered interior pixels at the same source IDs');
+      assert.ok(after.reconstructedHoles + after.wrongLayer < before.holes + before.wrongLayer,
         'A rear point visible through the raised panel does not count as successful coverage');
     }
   } finally { await browser.close(); }

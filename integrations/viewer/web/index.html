@@ -75,6 +75,7 @@
         <label id="lod-label" hidden><input id="lod-enable" type="checkbox"> 随视图加载空间细节</label>
         <label id="lod-refine-label" hidden title="放大到 2 倍后按视野补取真实记录。大文件每次最多补读 16 MiB，选点期间暂停。"><input id="lod-refine" type="checkbox" checked> 近景补载原始点</label>
         <label id="lod-coverage-label" hidden title="仅在四周有同层点支撑时放大点的显示范围，不增加原始记录"><input id="lod-coverage" type="checkbox" checked> 增强表面覆盖</label>
+        <label id="lod-reconstruct-label" hidden title="开启增强表面覆盖后，放大到 2 倍并停稳，按同层邻点估计小缺口的颜色和深度。估计值仅用于显示，不参与拾取或导出。"><input id="lod-reconstruct" type="checkbox"> 局部表面重建（估计值，2 倍起）</label>
         <output id="lod-status" role="status"></output>
       </div>
       <section id="edit-bar" aria-label="批量编辑" hidden>
