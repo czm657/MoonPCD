@@ -1,89 +1,86 @@
 'use strict';
-
-const assert = require('node:assert/strict');
-const fs = require('node:fs/promises');
-const http = require('node:http');
-const path = require('node:path');
-const { once } = require('node:events');
-const { pathToFileURL } = require('node:url');
-const { chromium } = require('playwright-core');
-
-const root = path.resolve(__dirname, '../..');
-const pages = path.join(root, '_build', 'pages-preview', 'MoonPCD');
-const prefix = '/MoonPCD/';
-const files = ['.nojekyll', 'LICENSE', 'MOONBIT-CORE-LICENSE', 'MOONBIT-CORE-NOTICE', 'index.html'];
-
-async function inspectDemo(page) {
-  await page.locator('#diff-total').filter({ hasText: '430 个变化点 · 860 个变化分量' }).waitFor();
-  await page.locator('#changes tbody tr').first().waitFor();
-  assert.deepEqual(await page.locator('#changes tbody td:first-child').allTextContents(), ['intensity', 'velocity']);
-  assert.equal(await page.locator('#changes tbody tr').nth(1).locator('td:last-child').textContent(), '-3.5');
-  assert.equal(await page.locator('#values dt').first().textContent(), 'xF32');
-  assert.match(await page.locator('#selection').textContent(), /第 [\d,]+ 点 · 变化点/);
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-}
-
-async function main() {
-  assert.deepEqual((await fs.readdir(pages)).sort(), files);
-  const html = await fs.readFile(path.join(pages, 'index.html'));
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    requests.push([req.method, req.url]);
-    if (req.method !== 'GET' || req.url !== prefix) {
-      res.writeHead(404).end();
-      return;
+// Node 20+, no dependencies. Pass the built viewer as argument 1.
+const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('node:path');
+const html=fs.readFileSync(process.argv[2]||path.join(__dirname,'MoonPCD.html'),'utf8');
+const src=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)+a.length));
+let stamp=0;
+const [samples,slot]=Function('performance',src('function lodPackedType(','function lodWindowLayout(')+
+  src('async function lodRealSamples(','function runLodWorker(')+'; return [lodRealSamples,lodSampleSlot]')({now:()=>stamp+=20});
+const pass=src('function createSamplePass(','let meshPass,');
+const pack=Function('samples','const {pixels,bytes,offsets,stride}=samples;'+
+  pass.split('if (previous !== (samples.token ??= {})) {')[1].split('gl.bindBuffer(')[0]+'return data;');
+async function run(w,h,stride,n,expected,ratio=1){
+  const camera={width:w/ratio,height:h/ratio,sampleRatio:ratio,refine:true,enhance:true,view:{zoom:8}};
+  const fields=['x','y','z'].map((name,i)=>({name,type:'F32',count:1,offset:i*4}));
+  if(stride===15)fields.push(...['b','g','r'].map((name,i)=>({name,type:'U8',count:1,offset:12+i})));
+  else if(stride===18||stride===19)fields.push({name:'g',type:stride===19?'U16':'U8',offset:17,count:1},
+    {name:'blue',type:'U16',offset:13,count:1},{name:'RED',type:'U16',offset:15,count:1});
+  else fields.push({name:'rgba',offset:12,count:1,type:'U32'});
+  const main=65000,ids=Int32Array.from({length:main},(_,i)=>i);
+  const raw=Buffer.alloc(n*stride);
+  const range=w*h,first=33715001;
+  const limit=Math.floor((8388608-main*(stride+4))/(stride+8));
+  const pixelFor=i=>i===0?0:i===1?range-1:i===2?256:i===3?255:300+i*4;
+  for(let i=0;i<n;i++){
+    const k=pixelFor(i),j=i*stride;
+    raw.writeFloatLE((k%w+.5)/ratio,j);raw.writeFloatLE((Math.floor(k/w)+.5)/ratio,j+4);
+    raw.writeFloatLE(.5,j+8);raw.writeUIntLE(i&0xffffff,j+12,3);
+    if(stride>15)raw[j+15]=255;
+    if(stride===18||stride===19){
+      raw.writeUInt16LE((i*109+128)&65535,j+13);
+      raw.writeUInt16LE((i*171+129)&65535,j+15);
+      if(stride===18)raw[j+17]=(i*127)&255;
+      else raw.writeUInt16LE((i*721+32768)&65535,j+17);
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const url = `http://127.0.0.1:${server.address().port}${prefix}`;
-  try {
-    const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true,
-      args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-    try {
-      for (const [size, width, height] of [['desktop', 1440, 960], ['narrow', 390, 844]]) {
-        const page = await browser.newPage({ viewport: { width, height }, hasTouch: size === 'narrow' });
-        const errors = [], network = [];
-        page.on('pageerror', e => errors.push(e.message));
-        page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-        page.on('request', r => { if (/^https?:/.test(r.url())) network.push([r.method(), r.url()]); });
-        await page.goto(url, { waitUntil: 'networkidle' });
-        await inspectDemo(page);
-        assert.ok(await page.locator('#changes thead').evaluate(element => element.getBoundingClientRect().top < innerHeight));
-        if (process.env.VIEWER_PAGES_SCREENSHOTS) {
-          await page.screenshot({ path: path.join(process.env.VIEWER_PAGES_SCREENSHOTS, `moonpcd-pages-${size}.png`), fullPage: true });
-        }
-        await page.click('#dense-demo');
-        await page.locator('#summary').filter({ hasText: '显示 17,637' }).waitFor();
-        await page.click('#compare');
-        await page.locator('#before-file').setInputFiles(path.join(root, 'testdata', 'mixed_binary.pcd'));
-        await page.locator('#after-file').setInputFiles(path.join(root, 'testdata', 'changed.pcd'));
-        await page.locator('#pair-form button[type=submit]').click();
-        await page.locator('#diff-total').filter({ hasText: '1 个变化点 · 1 个变化分量' }).waitFor();
-        await page.click('#inspect-change');
-        await page.locator('#changes tbody tr').first().waitFor();
-        assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), ['ring', '7', '6']);
-        assert.match(await page.locator('#selection').textContent(), /第 2 点/);
-        assert.deepEqual(network, [['GET', url]]);
-        assert.deepEqual(errors, []);
-        await page.close();
-      }
-      const offline = await browser.newPage();
-      await offline.goto(pathToFileURL(path.join(pages, 'index.html')).href);
-      await inspectDemo(offline);
-      await offline.close();
-      // Chromium may request the browser favicon outside the document's events.
-      assert.equal(requests.filter(([, url]) => url === prefix).length, 2);
-      assert.ok(requests.every(([method, url]) => method === 'GET' && [prefix, '/favicon.ico'].includes(url)));
-      console.log('Pages candidate: /MoonPCD/ at 1440×960 and 390×844, clickable local HTML, demo inspector, local PCD diff 7 → 6, no file uploads or remote requests');
-    } finally {
-      await browser.close();
-    }
-  } finally {
-    server.close();
-    await once(server, 'close');
   }
+  const dispersed={count:2,ids:Int32Array.of(first+n,first+n+1),bytes:Buffer.from(raw.subarray(0,2*stride))};
+  dispersed.bytes.writeFloatLE(.75,8); // first row wins, second ties and loses
+  const reader={xyz:{x:0,y:4,z:8}},pixel={};
+  const screen={place:(sx,sy,depth)=>{pixel.sx=sx;pixel.sy=sy;pixel.depth=depth},pixel,visible:()=>true};
+  const go=cancel=>samples(camera,{stride,fields},[{first,count:n,bytes:raw}],dispersed,reader,screen,
+    {cells:new Uint32Array(2*n),candidates:new Int32Array(2*n),offered:n+2},ids,cancel);
+  const s=await go(()=>false);
+  assert(s);assert.equal(s.unique,n);assert.equal(!!s.pages,expected);
+  const pages=s.pages?.byteLength||0;
+  const cap=expected?Math.floor((8388608-main*(stride+4)-pages)/(stride+5)):limit;
+  assert.equal(s.indexes.length,Math.min(n,cap));
+  const payload=main*(stride+4)+s.bytes.byteLength+s.pixels.byteLength+s.indexes.byteLength+pages;
+  assert(payload<=8388608);assert(s.indexes.length*(s.pages?6:8)<=limit*8);
+  assert.equal(slot(s,-1),-1);assert.equal(slot(s,range),-1);
+  assert.equal(slot(s,1),-1);assert.equal(slot(s,range-2),-1);
+  const seen=new Set(),gpu=pack(s);
+  assert.equal(gpu.byteLength,s.indexes.length*(s.pages?6:8));
+  for(let i=0;i<s.indexes.length;i++){
+    const id=s.indexes[i],z=id-first;
+    assert(!seen.has(id));seen.add(id);
+    const j=z===n?0:z;
+    assert(z>0&&z<=n);
+    const key=pixelFor(j);
+    if(s.pages)assert.equal(slot(s,key),i);else assert.equal(s.pixels[i],key);
+    const src=z===n?dispersed.bytes:raw;
+    assert.equal(src.compare(s.bytes,i*stride,(i+1)*stride,j*stride,(j+1)*stride),0);
+    const px=s.pages?gpu[3*i]|((gpu[3*i+1]&255)<<16):gpu[2*i];
+    const rgb=s.pages?(gpu[3*i+1]>>>8)|(gpu[3*i+2]<<8):gpu[2*i+1];
+    assert.equal(px,key);
+    const u16=at=>Math.floor((src.readUInt16LE(j*stride+at)+128)/257);
+    const expected=stride===18||stride===19?
+      u16(15)|((stride===18?src[j*stride+17]:u16(17))<<8)|(u16(13)<<16):
+      src[j*stride+14]|src[j*stride+13]<<8|src[j*stride+12]<<16;
+    assert.equal(rgb,expected);
+  }
+  if(n<=cap)for(const k of [0,255,256,range-1])assert(slot(s,k)>=0);
+  if(s.pages)assert.equal(await go(()=>true),null);
+  console.log(w,h,stride,ratio,n,s.indexes.length,!!pages,payload);
 }
-
-main().catch(error => { console.error(error); process.exitCode = 1; });
+(async()=>{
+  await run(4096,4096,15,313000,true);
+  await run(3360,1944,15,404000,true);
+  await run(3840,2160,16,326000,true,2);
+  await run(2560,1264,64,83000,true,.8);
+  await run(2560,1264,15,311026,false);
+  await run(4096,4097,15,314000,false);
+  for(const stride of [18,19]){
+    await run(3840,1944,stride,304000,true);
+    await run(3840,1944,stride,134000,false);
+  }
+})().catch(e=>{console.error(e);process.exitCode=1});

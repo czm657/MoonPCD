@@ -17,10 +17,19 @@
       <button id="dense-demo" type="button">设备近景</button>
       <button id="color-demo" type="button" hidden>彩色实扫</button>
       <button id="compare" type="button">比较 PCD</button>
-      <button id="open" class="primary" type="button">打开 PCD <span aria-hidden="true">↗</span></button>
+      <button id="open" class="primary" type="button" title="也可将一份 PCD 和一份书签 JSON 一起拖到此处">打开 PCD <span aria-hidden="true">↗</span></button>
       <input id="file" type="file" accept=".pcd" hidden>
     </div>
   </header>
+  <dialog id="companion-dialog" aria-labelledby="companion-title">
+    <h2 id="companion-title">一起打开点云和书签？</h2>
+    <p id="companion-files" style="overflow-wrap:anywhere;white-space:pre-line"></p>
+    <p>将替换当前视图并在本机建立空间索引。曲面预览含推断。请再点「应用书签」核对点云，匹配后才能切换视角。</p>
+    <div class="dialog-actions">
+      <button id="companion-cancel" type="button" autofocus>取消</button>
+      <button id="companion-open" type="button" class="primary">打开并开启曲面预览</button>
+    </div>
+  </dialog>
   <dialog id="pair-dialog" aria-labelledby="pair-title">
     <form id="pair-form" method="dialog">
       <h2 id="pair-title">比较两份 PCD</h2>
@@ -57,26 +66,85 @@
       </div>
     </form>
   </dialog>
+<dialog id="bookmark-dialog" aria-labelledby="bookmark-title">
+    <h2 id="bookmark-title">视角书签</h2>
+    <p>普通书签可等比缩小。大画布书签只在展开后尺寸、物理像素和附加点开关相同时可用。均可撤回。</p>
+    <p>点大小和近景补载可按书签恢复。颜色、光照、网格和推断开关保持不变。</p>
+    <p>保存或导入时在本机核对一次完整点云。每批最多 16 个书签，每个不超过 1 KiB。聚焦画布后按 Shift + ← / → 切换。</p>
+    <label for="bookmark-file">选择或拖入书签 JSON（可多选）或一份书签组</label>
+    <input id="bookmark-file" type="file" multiple accept=".json,application/json">
+    <label hidden title="仅普通书签。按书签宽高渲染，窄屏等比缩小显示。撤回后恢复自动像素比。">
+      <input id="bookmark-unit" type="checkbox"> 普通书签按原尺寸渲染（1 倍像素，便于对照）
+    </label>
+    <p id="bookmark-message" role="status"></p>
+    <button id="bookmark-adopt" type="button" aria-describedby="bookmark-message" hidden>采用书签设置并应用</button>
+    <div class="dialog-actions">
+      <button id="bookmark-close" type="button">关闭</button>
+      <button id="bookmark-save" type="button">保存当前书签</button>
+      <button id="bookmark-save-group" type="button" hidden title="保留已导入的顺序和视角，不记录后续拖动">另存整组</button>
+      <button id="bookmark-load" type="button" class="primary" disabled>应用书签</button>
+    </div>
+  </dialog>
   <main>
     <section class="scene" aria-label="点云视图">
       <div class="viewbar">
         <div class="dataset"><strong id="source">合成道路</strong><span id="summary" role="status">正在加载点云</span></div>
         <div class="view-actions">
+          <button id="detail-focus" type="button" hidden aria-pressed="false" aria-controls="canvas" aria-describedby="detail-hint"
+            title="点一下画面中的实测点，居中放大。可返回定位前的视角。">定位细节</button>
           <button id="box" type="button" aria-pressed="false">框选</button>
           <button id="reset" type="button">重置视图</button>
+          <button id="canvas-panel" type="button" aria-expanded="false" aria-controls="viewer-inspector">设置与点记录</button>
+          <button id="canvas-expand" type="button" aria-pressed="false" aria-controls="canvas" title="使用当前窗口查看点云">放大画布</button>
         </div>
       </div>
       <div class="stage">
-        <canvas id="canvas" tabindex="0" aria-label="三维点云。拖动或方向键旋转，滚轮或加减键缩放，点击拾取"></canvas>
+        <canvas id="canvas" tabindex="0" aria-describedby="nav-hint" aria-label="三维点云。拖动或方向键旋转，滚轮或加减键缩放，点击拾取"></canvas>
         <div id="notice" role="alert" hidden></div>
-        <div class="hint">拖动旋转 <span>·</span> 滚轮缩放 <span>·</span> 点击取点</div>
+        <button id="lod-rim-retry" type="button" hidden aria-controls="canvas" aria-describedby="lod-infer-status"
+          title="复用当前点和网格，重试一次，不补读原文件">边缘超时 · 重试</button>
+        <div class="hint"><span id="detail-hint" role="status"></span><span id="gestures">拖动旋转 · 滚轮缩放 · 点击取点<span id="nav-hint"> · 中键或空格拖动平移 · Alt+滚轮定点缩放</span></span></div>
       </div>
       <div class="viewer-lod">
-        <label id="lod-label" hidden><input id="lod-enable" type="checkbox"> 随视图加载空间细节</label>
+        <button id="surface-preview" type="button" hidden aria-pressed="false" aria-controls="canvas"
+          aria-describedby="surface-note" title="使用深度点、空间细节和局部网格预览推断面。退出时恢复先前设置。">
+          <svg width="18" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true"><path d="M1 11 6 3l6 3 5-2-3 9-7 1zM1 11l11-5 2 7M6 3l1 11 5-8"/></svg>
+          <span>曲面预览</span>
+        </button>
+        <button id="surface-adjust" type="button" hidden aria-expanded="false" aria-controls="surface-options">调整</button>
+        <button id="surface-points" type="button" hidden aria-pressed="false" aria-controls="canvas"
+          title="只看当前视图的同一批原始点，暂停显示增强覆盖、网格与推断。松开恢复。">按住看原始点</button>
+        <button id="lod-infer-hold" type="button" hidden aria-pressed="false" aria-controls="canvas"
+          title="按住时隐藏缺测区推断，保留局部三角网格。松开恢复，也可聚焦后按住空格或回车。">按住隐藏推断</button>
+        <span id="surface-note" hidden role="status"></span>
+        <div id="surface-options">
+        <label id="lod-label" hidden title="取消勾选会停止未完成的任务。大文件已建好的索引最多暂留 15 秒，可立即释放。"><input id="lod-enable" type="checkbox"> 随视图加载空间细节</label>
         <label id="lod-refine-label" hidden title="放大到 2 倍后按视野补取真实记录。大文件每次最多补读 16 MiB，选点期间暂停。"><input id="lod-refine" type="checkbox" checked> 近景补载原始点</label>
         <label id="lod-coverage-label" hidden title="仅在四周有同层点支撑时放大点的显示范围，不增加原始记录"><input id="lod-coverage" type="checkbox" checked> 增强表面覆盖</label>
         <label id="lod-reconstruct-label" hidden title="开启增强表面覆盖后，放大到 2 倍并停稳，按同层邻点估计小缺口的颜色和深度。估计值仅用于显示，不参与拾取或导出。"><input id="lod-reconstruct" type="checkbox"> 局部表面重建（估计值，2 倍起）</label>
         <label id="lod-mesh-label" hidden title="在同层原始点间插值颜色和深度。仅供查看，可能跨过真实空隙。拾取和导出仍用原始点。"><input id="lod-mesh" type="checkbox"> 局部三角网格（估计表面，2 倍起）</label>
+        <label id="lod-infer-label" hidden title="先开启局部三角网格。依据缺测区周围的样本推测形状，可能遮住真实开口。仅供查看。"><input id="lod-infer" type="checkbox"> 推断大块缺测区（实验）</label>
+        <label id="lod-infer-mark-label" hidden><input id="lod-infer-mark" type="checkbox" checked> 标记推断区域</label>
+        <label id="lod-support-label" hidden title="仅给推断面按实测点距离着色，暂时替代斜纹。">
+          <input id="lod-support" type="checkbox" aria-describedby="lod-support-legend"> 查看实测支撑
+        </label>
+        <button id="view-bookmark" type="button" hidden aria-haspopup="dialog" aria-controls="bookmark-dialog" title="也可将书签 JSON 直接拖到画面上">视角书签</button>
+        <span id="bookmark-nav" role="group" tabindex="-1" aria-label="已核对的书签，左右键切换" hidden>
+          <button id="bookmark-prev" type="button" aria-keyshortcuts="ArrowLeft Shift+ArrowLeft">上一处</button>
+          <select id="bookmark-jump" aria-label="跳到书签" title="直接选择书签，姿态按点云 Z 轴判断"></select>
+          <output id="bookmark-position" aria-live="polite"></output>
+          <button id="bookmark-next" type="button" aria-keyshortcuts="ArrowRight Shift+ArrowRight">下一处</button>
+        </span>
+        <button id="bookmark-undo" type="button" hidden>撤回书签</button>
+        <span id="bookmark-layers" hidden role="group" aria-label="当前视图图层对照" title="只影响当前画面。点「含推断」或按 Esc 恢复。">
+          <button type="button" data-layer="points" aria-controls="canvas" title="当前同一批实测主点，不显示增强覆盖和网格">实测点</button>
+          <button type="button" data-layer="mesh" aria-controls="canvas" title="主点和局部网格，网格是估计面">加网格</button>
+          <button type="button" data-layer="all" aria-controls="canvas" title="恢复原来的网格和推断面">含推断</button>
+        </span>
+        </div>
+        <button id="lod-release" type="button" hidden>释放索引</button>
+        <label id="lod-samples-label" style="grid-column:1 / -1" hidden title="每条附加记录最多显示一个物理像素，点按可查原始值。含 U16 通道时只用已读记录，回访时附加点可能减少。"><input id="lod-samples" type="checkbox"> 大画布附加实测点（实验）</label>
+        <output id="lod-sample-note" role="status" style="grid-column:1 / -1;flex:1 1 0;min-width:min(100%,28em);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px" hidden></output>
         <output id="lod-status" role="status"></output>
       </div>
       <section id="edit-bar" aria-label="批量编辑" hidden>
@@ -136,7 +204,7 @@
         </form>
       </dialog>
     </section>
-    <aside aria-label="显示与点记录">
+    <aside id="viewer-inspector" aria-label="显示与点记录">
       <form class="panel" id="range-controls" hidden novalidate>
         <div class="panel-title">
           <h2 id="range-mode">分块概览</h2>
@@ -153,9 +221,11 @@
         <label class="mark-toggle" id="dense-label" title="从原文件多读一些点，减少连续表面上的空隙。首次绘制会稍慢。"><input id="range-dense" type="checkbox"> 高清预览 · 最多 24 万点</label>
         <label for="point-number">当前文件点号（从 1 开始）</label>
         <div class="range-jump">
-          <input id="point-number" type="text" inputmode="numeric" autocomplete="off" aria-describedby="range-status">
+          <input id="point-number" type="text" inputmode="numeric" autocomplete="off" aria-describedby="range-status point-result">
+          <button id="point-focus" class="primary" type="submit" hidden title="按原始点号居中。未采样时读取该条记录，近景补载沿用当前设置。">居中</button>
           <button id="locate-point" class="primary" type="submit">定位</button>
         </div>
+        <p id="point-result" role="status" hidden></p>
         <p id="range-status" role="status"></p>
       </form>
       <section id="diff-panel" class="panel" hidden>
@@ -186,6 +256,12 @@
         </div>
         <p id="render-status" role="status" hidden></p>
         <p id="lod-mesh-status" role="status" hidden></p>
+        <p id="lod-infer-status" role="status" hidden></p>
+        <div id="lod-support-legend" hidden>
+          推断面到最近实测点的距离（画布像素格）
+          <div><span>近 ≤ 8</span><span>中 (8, 24]</span><span>远 &gt; 24</span></div>
+          距离仅以本视图实测点为准，不表示误差或可信概率。关闭后恢复原标记。
+        </div>
         <p id="spark-status" role="status" hidden></p>
         <label for="field">着色字段</label>
         <select id="field" disabled></select>
@@ -213,6 +289,7 @@
   <script><!-- FULL_EDIT --></script>
   <script><!-- LOD --></script>
   <script id="mesh-source" type="text/plain"><!-- MESH --></script>
+  <script id="infer-source" type="text/plain"><!-- INFER --></script>
   <script><!-- EDITOR --></script>
   <script><!-- SPATIAL --></script>
   <!-- SPARK -->

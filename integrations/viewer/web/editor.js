@@ -461,6 +461,7 @@ function createPointEditor() {
     source() { return current?.source; },
     fullBox() { return Boolean(current) && scope.value === 'all'; },
     inputBusy() { return busy; },
+    bookmarkBlocked() { return Boolean(current?.edited || past.length || future.length || whole || runningFull); },
     scanBox(query) { runFull(query); },
     setBusy(value) { busy = value; refresh(); },
     allowOpen(sources) {

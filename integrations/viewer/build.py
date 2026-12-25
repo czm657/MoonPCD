@@ -169,6 +169,7 @@ def main():
         'FULL_EDIT': (web / 'full-edit.js').read_text(encoding='utf-8'),
         'LOD': (web / 'lod.js').read_text(encoding='utf-8'),
         'MESH': (web / 'mesh.js').read_text(encoding='utf-8'),
+        'INFER': (web / 'infer.js').read_text(encoding='utf-8'),
         'EDITOR': (web / 'editor.js').read_text(encoding='utf-8'),
         'SPATIAL': (web / 'spatial.js').read_text(encoding='utf-8'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),

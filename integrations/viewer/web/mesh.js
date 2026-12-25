@@ -1,6 +1,6 @@
 // View-dependent, indexed surface for a single stationary LOD frame.
 // Keep the entire routine serializable for a worker built from function source.
-function buildLodMesh(xyz, width, height, zoom, secondary = false) {
+function buildLodMesh(xyz, width, height, zoom, secondary = false, originX = width / 2, originY = height * .48) {
   const n = xyz.length / 3;
   const scale = Math.min(width * .36, height * .60) * zoom;
   if (!Number.isInteger(n) || n > 65000) throw new RangeError('Invalid LOD vertex count');
@@ -117,8 +117,8 @@ function buildLodMesh(xyz, width, height, zoom, secondary = false) {
   const z = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const d = xyz[3 * i + 2], w = 1 - .22 * d;
-    x[i] = (xyz[3 * i] - width / 2) * w;
-    y[i] = (xyz[3 * i + 1] - height * .48) * w;
+    x[i] = (xyz[3 * i] - originX) * w;
+    y[i] = (xyz[3 * i + 1] - originY) * w;
     z[i] = d * scale;
   }
   for (let e = 0; e < end; e++) if (vertex[e] < n) vertex[e] = source[vertex[e]];
@@ -242,7 +242,7 @@ function buildLodMesh(xyz, width, height, zoom, secondary = false) {
         count++;
       }
       if (count < 4) continue;
-      const layer = buildLodMesh(local.subarray(0, 3 * count), width, height, zoom, true);
+      const layer = buildLodMesh(local.subarray(0, 3 * count), width, height, zoom, true, originX, originY);
       for (let t = 0; t < layer.length; t += 3) {
         const a = ids[layer[t]], b = ids[layer[t + 1]], c = ids[layer[t + 2]];
         if (used[a] + used[b] + used[c] >= 2) continue;

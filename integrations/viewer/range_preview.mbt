@@ -110,23 +110,38 @@ fn range_info(plan : RangePreviewPlan) -> Map[String, Json] {
 }
 
 ///|
+// Keep IDs in a dedicated transferable buffer. The largest legal
+// zero-based point number is 2147483646, including sparse overviews.
+extern "js" fn range_ids(count : Int32) -> FixedArray[Int32] =
+  #|count => new Int32Array(count)
+
+///|
+extern "js" fn with_range_ids(
+  result : Preview,
+  indexes : FixedArray[Int32],
+) -> Preview =
+  #|(result, indexes) => { result.info.indexes = indexes; return result; }
+
+///|
 fn range_records(
   plan : RangePreviewPlan,
   records : Bytes,
-) -> Array[Int32] raise @pcd.PcdError {
+) -> FixedArray[Int32] raise @pcd.PcdError {
   let expected = plan.count * plan.source.meta.layout.stride
   guard records.length() == expected else {
     raise @pcd.Invalid(
       "分段数据长度不符（预期 \{expected} 字节，实际 \{records.length()} 字节）",
     )
   }
-  let indexes = Array(capacity=plan.count)
+  let indexes = range_ids(plan.count)
+  let mut index = 0
   let mut pos = 0
   for range in plan.ranges {
     let end = pos + range.byte_count.to_int()
     ignore(range.validate(records[pos:end]))
     for i in 0..<range.points {
-      indexes.push(range.first_point + i)
+      indexes[index] = range.first_point + i
+      index += 1
     }
     pos = end
   }
@@ -141,6 +156,7 @@ fn render_ranges(
   records : Bytes?,
   dense : Bool,
 ) -> Preview {
+  let mut indexes : FixedArray[Int32] = []
   let result = try {
     match prepare_ranges(prefix, file_size, focus, dense~) {
       None => {
@@ -152,7 +168,7 @@ fn render_ranges(
         let bytes = match records {
           None => b""
           Some(bytes) => {
-            info["indexes"] = ToJson::to_json(range_records(plan, bytes))
+            indexes = range_records(plan, bytes)
             bytes
           }
         }
@@ -168,7 +184,12 @@ fn render_ranges(
     }
   }
   let (info, bytes) = result
-  output(info.stringify(), bytes)
+  let result = output(info.stringify(), bytes)
+  if indexes.is_empty() {
+    result
+  } else {
+    with_range_ids(result, indexes)
+  }
 }
 
 ///|

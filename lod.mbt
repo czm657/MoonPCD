@@ -120,12 +120,24 @@ pub fn BinaryBlock::xyz_bounds(
     let y = read_y(base)
     let z = read_z(base)
     if x == x && y == y && z == z {
-      x0 = x0.min(x)
-      y0 = y0.min(y)
-      z0 = z0.min(z)
-      x1 = x1.max(x)
-      y1 = y1.max(y)
-      z1 = z1.max(z)
+      if x <= x0 {
+        x0 = x
+      }
+      if y <= y0 {
+        y0 = y
+      }
+      if z <= z0 {
+        z0 = z
+      }
+      if x >= x1 {
+        x1 = x
+      }
+      if y >= y1 {
+        y1 = y
+      }
+      if z >= z1 {
+        z1 = z
+      }
     }
   }
   if x0.is_inf() {
@@ -168,9 +180,22 @@ pub struct LodBuilder {
   priv limit : Int32
   priv mut depth : Int32
   priv mut next : Int32
-  priv mut samples : Map[Int32, LodSample]
+  priv mut samples : Array[(Int32, LodSample)]
+  priv mut keys : FixedArray[Int32]
   priv recent : FixedArray[Int32]
+  priv morton : FixedArray[Int32]
   priv mut finalized : Bool
+}
+
+///|
+#cfg(target="js")
+extern "js" fn lod_keys(capacity : Int32) -> FixedArray[Int32] =
+  #|capacity => new Int32Array(capacity).fill(-1)
+
+///|
+#cfg(not(target="js"))
+fn lod_keys(capacity : Int32) -> FixedArray[Int32] {
+  FixedArray::make(capacity, -1)
 }
 
 ///|
@@ -200,6 +225,12 @@ pub fn lod_builder(
   let low = (x / magnitude, y / magnitude, z / magnitude)
   let (a, b, c) = low
   let span = (u / magnitude - a).max(v / magnitude - b).max(w / magnitude - c)
+  // Membership only. Keys are nonnegative 30-bit Morton codes, and a
+  // half-full power-of-two table needs at most 524288 Int32 entries.
+  let mut capacity = 2
+  while capacity < 2 * samples {
+    capacity *= 2
+  }
   {
     layout,
     axes: lod_axes(layout),
@@ -214,8 +245,11 @@ pub fn lod_builder(
     limit: samples,
     depth: 10,
     next: 0,
-    samples: Map([]),
+    samples: [],
+    keys: lod_keys(capacity),
     recent: FixedArray::make(if samples >= 16384 { 16384 } else { 256 }, -1),
+    // Build only on demand, after scanning. The initial preview pays nothing.
+    morton: FixedArray::makei(1024, morton_part),
     finalized: false,
   }
 }
@@ -240,20 +274,76 @@ fn lod_cell(
 }
 
 ///|
+// Return either the key's current slot or an empty one. An odd step
+// visits every slot. Compare full keys even when the hashes coincide.
+fn lod_slot(keys : FixedArray[Int32], key : Int32) -> Int32 {
+  let mask = keys.length() - 1
+  let mix = (key ^ (key >> 16)) * 0x45d9f3b
+  let mut slot = (mix ^ (mix >> 16)) & mask
+  let step = ((key << 1) | 1) & mask
+  while keys[slot] != -1 && keys[slot] != key {
+    slot = (slot + step) & mask
+  }
+  slot
+}
+
+///|
 fn LodBuilder::collapse(self : LodBuilder) -> Unit {
-  let parents : Map[Int32, LodSample] = Map([])
-  self.samples.each((key, sample) => {
+  // Samples are appended in original point order. Stable compaction
+  // keeps the earliest child for every parent, including across blocks.
+  let keys = self.keys
+  keys.fill(-1)
+  let rows = self.samples
+  let mut count = 0
+  for i in 0..<rows.length() {
+    let (key, sample) = rows[i]
     let parent = key >> 3
-    if parents.get(parent) is Some(old) && old.index < sample.index {
-      ()
-    } else {
-      parents[parent] = sample
+    let slot = lod_slot(keys, parent)
+    if keys[slot] == -1 {
+      keys[slot] = parent
+      rows[count] = (parent, sample)
+      count += 1
     }
-  })
-  self.samples = parents
-  // A numeric Morton key at the new depth names a different cell.
+  }
+  while rows.length() > count {
+    // A JS array can keep slots beyond its logical length alive.
+    rows[rows.length() - 1] = rows[0]
+    ignore(rows.pop())
+  }
   self.recent.fill(-1)
   self.depth -= 1
+}
+
+///|
+// Keep record allocation and table updates off the common recent-hit path.
+// Recheck the parent after each depth change, including at the sample limit.
+fn LodBuilder::insert(
+  self : LodBuilder,
+  cell : Int32,
+  index : Int32,
+  data : Bytes,
+  offset : Int32,
+  x : Double,
+  y : Double,
+  z : Double,
+) -> Unit {
+  let mut key = cell
+  while true {
+    let slot = lod_slot(self.keys, key)
+    if self.keys[slot] == key {
+      break
+    }
+    if self.samples.length() < self.limit {
+      // Keep an independent copy even if the caller reuses its buffer.
+      let bytes = lod_copy_bytes(data, offset, self.layout.stride)
+      self.keys[slot] = key
+      self.samples.push((key, { index, position: (x, y, z), bytes, }))
+      break
+    }
+    self.collapse()
+    key = key >> 3
+  }
+  self.recent[key & (self.recent.length() - 1)] = key
 }
 
 ///|
@@ -277,8 +367,12 @@ pub fn LodBuilder::add(
   let { x: read_x, y: read_y, z: read_z, } = self.axes.reader(block.data)
   let data = block.data.data()
   let offset = block.data.start_offset()
+  let morton = self.morton
   let recent = self.recent
   let mask = recent.length() - 1
+  let magnitude = self.magnitude
+  let span = self.span
+  let mut shift = (10 - self.depth) * 3
   for i in 0..<block.points {
     let j = i * stride
     let x = read_x(j)
@@ -292,30 +386,14 @@ pub fn LodBuilder::add(
         "LOD: coordinates outside bounds at point \{block.first_point+i+1}",
       )
     }
-    let cell = morton_part(lod_cell(x, a, self.magnitude, self.span)) |
-      (morton_part(lod_cell(y, b, self.magnitude, self.span)) << 1) |
-      (morton_part(lod_cell(z, c, self.magnitude, self.span)) << 2)
-    let mut key = cell >> ((10 - self.depth) * 3)
-    // Nearby returns often hit the same voxel. Compare the full key so
-    // slot collisions only cost a map lookup, never a missing sample.
-    if recent[key & mask] == key {
-      continue
+    let cell = morton[lod_cell(x, a, magnitude, span)] |
+      (morton[lod_cell(y, b, magnitude, span)] << 1) |
+      (morton[lod_cell(z, c, magnitude, span)] << 2)
+    let key = cell >> shift
+    if recent[key & mask] != key {
+      self.insert(key, block.first_point + i, data, offset + j, x, y, z)
+      shift = (10 - self.depth) * 3
     }
-    while !self.samples.contains(key) {
-      if self.samples.length() < self.limit {
-        // Copy even for blocks with exactly one row. Some callers reuse their buffer.
-        let bytes = lod_copy_bytes(data, offset + j, stride)
-        self.samples[key] = {
-          index: block.first_point + i,
-          position: (x, y, z),
-          bytes,
-        }
-        break
-      }
-      self.collapse()
-      key = key >> 3
-    }
-    recent[key & mask] = key
   }
   self.next += block.points
 }
@@ -385,7 +463,7 @@ pub struct LodTree {
 }
 
 ///|
-/// Finalize after the expected last record. Releases the builder's lookup map.
+/// Finalize after the expected last record. Releases the builder's lookup table.
 pub fn LodBuilder::finish(
   self : LodBuilder,
   points : Int32,
@@ -396,9 +474,10 @@ pub fn LodBuilder::finish(
   guard self.samples.length() > 0 else {
     raise Unsupported("LOD: no finite XYZ records")
   }
-  let rows = self.samples.iter().collect()
+  let rows = self.samples
+  self.samples = []
+  self.keys = []
   rows.sort_by((a, b) => a.0.compare(b.0))
-  self.samples.clear()
   self.finalized = true
   {
     samples: rows.length(),

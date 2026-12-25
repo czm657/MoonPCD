@@ -78,6 +78,113 @@ function surfaceNormals(points) {
   }
 }
 
+// Distance between CSS pixel cells of visible sample centers and estimates.
+// Each horizontal distance determines the vertical reach of an 8/24px disk.
+// Sweeping both ways computes their union in O(points + width * height).
+function inferenceSupportBands(points, width, height, vertices) {
+  // Only fragments inside the inferred geometry can fetch the result.
+  // Keep a full outer radius of measured centers around that rectangle.
+  let x0 = width, x1 = 0, y0 = height, y1 = 0;
+  for (let i = 0; i < vertices.length; i += 6) {
+    x0 = Math.min(x0, vertices[i]); x1 = Math.max(x1, vertices[i]);
+    y0 = Math.min(y0, vertices[i+1]); y1 = Math.max(y1, vertices[i+1]);
+  }
+  x0 = Math.max(0, Math.floor(x0) - 24); x1 = Math.min(width, Math.floor(x1) + 25);
+  y0 = Math.max(0, Math.floor(y0) - 24); y1 = Math.min(height, Math.floor(y1) + 25);
+  const row = (width + 3) & ~3; // R8 upload, default four-byte alignment.
+  const bands = new Uint8Array(row * height);
+  if (x1 <= x0 || y1 <= y0) return bands;
+  // A short sweep is cheaper on small regions. On large regions stamp
+  // the same two disks in packed rows instead of scanning four times.
+  if ((x1 - x0) * (y1 - y0) >= 1024 * 1024) {
+    return rasterSupportBands(points, x0, y0, x1, y1, bands, row);
+  }
+  const span = x1 - x0;
+  const dx = new Uint8Array(span * (y1 - y0)).fill(25);
+  for (let i = 0; i < points.length; i++) {
+    const { sx, sy, depth } = points[i];
+    if (sx >= x0 && sx < x1 && sy >= y0 && sy < y1 && Math.abs(depth) <= 2) {
+      dx[(Math.floor(sy) - y0) * span + Math.floor(sx) - x0] = 0;
+    }
+  }
+  for (let k = 0; k < dx.length; k += span) {
+    for (let i = k + 1; i < k + span; i++) dx[i] = Math.min(dx[i], dx[i-1] + 1);
+    for (let i = k + span - 2; i >= k; i--) dx[i] = Math.min(dx[i], dx[i+1] + 1);
+  }
+  function reach(radius) {
+    // Inclusive of the center row. Zero means out of range.
+    const spans = new Uint8Array(26);
+    for (let x = 0; x <= radius; x++) spans[x] = 1 + Math.floor(Math.sqrt(radius * radius - x * x));
+    return spans;
+  }
+  const inner = reach(8), outer = reach(24);
+  for (let step = 1; step >= -1; step -= 2) {
+    const near = new Uint8Array(span), mid = new Uint8Array(span);
+    for (let y = step > 0 ? y0 : y1 - 1; y >= y0 && y < y1; y += step) {
+      const start = (y - y0) * span, output = y * row + x0;
+      for (let x = 0; x < span; x++) {
+        const d = dx[start + x], i = output + x;
+        near[x] = Math.max(near[x] - 1, inner[d]);
+        mid[x] = Math.max(mid[x] - 1, outer[d]);
+        bands[i] = Math.max(bands[i], near[x] ? 255 : mid[x] ? 128 : 0);
+      }
+    }
+  }
+  return bands;
+}
+
+function rasterSupportBands(points, x0, y0, x1, y1, bands, row) {
+  const start = x0 & ~31, words = Math.ceil((x1 - start) / 32) + 2;
+  function disks(radius) {
+    // The center word and one guard word on either side cover every
+    // horizontal chord. Precompute all 32 possible center alignments.
+    const rows = 2 * radius + 1, stamp = new Uint32Array(32 * rows * 3);
+    for (let x = 0; x < 32; x++) {
+      for (let y = -radius; y <= radius; y++) {
+        const reach = Math.floor(Math.sqrt(radius * radius - y * y));
+        const offset = (x * rows + y + radius) * 3;
+        for (let k = 32 + x - reach; k <= 32 + x + reach; k++) {
+          stamp[offset + (k >> 5)] |= 1 << (k & 31);
+        }
+      }
+    }
+    const mask = new Uint32Array(words * (y1 - y0));
+    for (const { sx, sy, depth } of points) {
+      if (!(sx >= x0 && sx < x1 && sy >= y0 && sy < y1 && Math.abs(depth) <= 2)) continue;
+      const x = Math.floor(sx) - start, y = Math.floor(sy);
+      const first = Math.max(y0, y - radius), end = Math.min(y1, y + radius + 1);
+      let dst = (first - y0) * words + (x >> 5);
+      let src = ((x & 31) * rows + first - y + radius) * 3;
+      for (let k = first; k < end; k++, dst += words, src += 3) {
+        mask[dst] |= stamp[src];
+        mask[dst + 1] |= stamp[src + 1];
+        mask[dst + 2] |= stamp[src + 2];
+      }
+    }
+    // Exclude guard bits from the first and last real words.
+    for (let k = 0; k < mask.length; k += words) {
+      mask[k + 1] &= -1 << (x0 & 31);
+      mask[k + words - 2] &= -1 >>> (31 - ((x1 - 1) & 31));
+    }
+    return mask;
+  }
+  const near = disks(8), mid = disks(24);
+  // Expand four cells per store, in the native byte order of the R8 array.
+  const table = new Uint32Array(16), bytes = new Uint8Array(table.buffer);
+  for (let k = 0; k < 64; k++) if ((k >> 2) & (1 << (k & 3))) bytes[k] = 255;
+  const out = new Uint32Array(bands.buffer);
+  for (let y = y0; y < y1; y++) {
+    let k = (y - y0) * words + 1;
+    for (let x = start; x < x1; x += 32, k++) {
+      let outer = mid[k], inner = near[k];
+      for (let i = (y * row + x) / 4; outer; i++, outer >>>= 4, inner >>>= 4) {
+        out[i] = table[inner & 15] | (table[outer & 15] & 0x80808080);
+      }
+    }
+  }
+  return bands;
+}
+
 // Opaque point sprites, an ID buffer for picking, and depth-based edge shading.
 function createDepthRenderer(onLoss) {
   const layer = document.createElement('canvas');
@@ -205,6 +312,7 @@ function createDepthRenderer(onLoss) {
     #ifdef MESH
       uniform sampler2D meshColor;
       uniform sampler2D meshDepth;
+      uniform bool hasBase;
     #endif
     uniform sampler2D colors;
     uniform sampler2D depths;
@@ -353,6 +461,12 @@ function createDepthRenderer(onLoss) {
       float center;
       #ifdef MESH
         vec4 face = texelFetch(meshColor, p, 0);
+        // Unmarked point composites contain only transparent or opaque
+        // pixels. A mesh fragment replaces its pixel and tags it with .5.
+        if (hasBase && (face.a < .25 || face.a > .75)) {
+          rgba = face;
+          return;
+        }
         if (face.a > 0. && color.a == 0.) {
           rgb = face.rgb;
           center = texelFetch(meshDepth, p, 0).r;
@@ -472,6 +586,7 @@ function createDepthRenderer(onLoss) {
     if (mesh) {
       gl.uniform1i(location('meshColor'), 5);
       gl.uniform1i(location('meshDepth'), 6);
+      pass.hasBase = location('hasBase');
     }
     if (fit) {
       // LOD has at most 65,000 records. Address projected centers by
@@ -500,6 +615,7 @@ function createDepthRenderer(onLoss) {
   function resize(width, height) {
     if (ready && layer.width === width && layer.height === height) return;
     if (width > limit || height > limit) throw new Error('Framebuffer exceeds device limits');
+    lastPoints = null;
     layer.width = width;
     layer.height = height;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -558,14 +674,13 @@ function createDepthRenderer(onLoss) {
       in float depth;
       out vec4 rgba;
       void main() {
-        rgba = vec4(tint, 1.);
+        rgba = vec4(tint, .5);
         gl_FragDepth = .5 - .25 * depth;
       }`);
     const target = gl.createFramebuffer(), elements = gl.createBuffer();
     const attachments = [gl.createTexture(), gl.createTexture()];
-    const passes = [];
     let width = 0, height = 0, previous;
-    return (indices, fit) => {
+    function bind() {
       gl.bindFramebuffer(gl.FRAMEBUFFER, target);
       if (width !== layer.width || height !== layer.height) {
         attachments.forEach((texture, i) => {
@@ -581,8 +696,11 @@ function createDepthRenderer(onLoss) {
         width = layer.width;
         height = layer.height;
       }
+    }
+    function drawFaces(indices, hasBase) {
+      bind();
       gl.enable(gl.DEPTH_TEST);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.clear(hasBase ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.useProgram(shader);
       if (indices !== previous) {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements);
@@ -590,14 +708,318 @@ function createDepthRenderer(onLoss) {
         previous = indices;
       }
       gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
-      return passes[Number(fit)] ??= composite(fit, true);
+    }
+    // Keep the first composite in the existing RGBA8 attachment. Mesh
+    // rasterization will replace exactly the pixels that must be reshaded.
+    function storeBase() {
+      try {
+        bind();
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        return gl.getError() === gl.NO_ERROR;
+      } finally {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+    }
+    return { drawFaces, storeBase };
+  }
+
+  // Draw behind the completed color image, never into the point ID buffer.
+  // A depth prepass resolves overlapping proposals before destination-over
+  // blending. Existing opaque pixels therefore survive byte for byte.
+  function createInferencePass() {
+    if (!directDepth) throw new Error('Inference requires a drawing-buffer depth attachment');
+    const shader = program(`
+      layout(location=0) in vec3 screen;
+      layout(location=1) in vec3 color;
+      uniform vec2 extent;
+      out vec3 tint;
+      out float depth;
+      void main() {
+        vec2 p = (2. * screen.xy / extent - 1.) * vec2(1., -1.);
+        depth = screen.z;
+        gl_Position = vec4(p, -.5 * depth, 1.) * (1. - .22 * depth);
+        tint = color;
+      }`, `
+      in vec3 tint;
+      in float depth;
+      uniform float hatch;
+      uniform vec2 extent;
+      uniform ivec2 supportSize;
+      uniform sampler2D supportMap;
+      out vec4 rgba;
+      void main() {
+        vec3 rgb = tint;
+        if (supportSize.x > 0) {
+          // Convert device pixel centers to top-down CSS cells. Integer
+          // arithmetic avoids off-by-one bands at fractional device scales.
+          ivec2 p = ivec2(gl_FragCoord.xy);
+          p.y = supportSize.y - 1 - p.y;
+          ivec2 cell = (2 * p + 1) * ivec2(extent) / (2 * supportSize);
+          float band = texelFetch(supportMap, cell, 0).r;
+          rgb = (band > .75 ? vec3(120.,176.,255.) :
+                 band > .25 ? vec3(255.,198.,77.) : vec3(207.,67.,109.)) / 255.;
+        } else if (hatch > 0.) {
+          float stripe = step(.74, fract((gl_FragCoord.x + gl_FragCoord.y) / (10. * hatch)));
+          rgb = mix(tint, vec3(.08, .94, .90), .32 + .54 * stripe);
+        }
+        rgba = vec4(rgb, 1.);
+        gl_FragDepth = .5 - .25 * depth;
+      }`);
+    const extent = gl.getUniformLocation(shader, 'extent');
+    const hatch = gl.getUniformLocation(shader, 'hatch');
+    const supportMap = gl.getUniformLocation(shader, 'supportMap');
+    const supportSize = gl.getUniformLocation(shader, 'supportSize');
+    const surfaceVao = gl.createVertexArray(), samples = gl.createBuffer();
+    gl.bindVertexArray(surfaceVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, samples);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    for (let i = 0; i < 2; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, 12 * i);
+    }
+    let previous, texture, mapped = false;
+    return (surface, width, height, stripeScale, supportPoints) => {
+      gl.bindVertexArray(surfaceVao);
+      if (previous !== surface) {
+        mapped = false; // Each surface is tied to a single settled pose and point set.
+        gl.bindBuffer(gl.ARRAY_BUFFER, samples);
+        gl.bufferData(gl.ARRAY_BUFFER, surface.vertices, gl.STATIC_DRAW);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, surface.indices, gl.STATIC_DRAW);
+        previous = surface;
+      }
+      gl.useProgram(shader);
+      gl.uniform2f(extent, width, height);
+      gl.uniform1f(hatch, stripeScale);
+      if (supportPoints && !mapped) {
+        const bands = inferenceSupportBands(supportPoints, width, height, surface.vertices);
+        gl.activeTexture(gl.TEXTURE7);
+        if (!texture) {
+          texture = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, height, 0, gl.RED, gl.UNSIGNED_BYTE, bands);
+        mapped = true;
+      }
+      gl.uniform1i(supportMap, supportPoints ? 7 : 0);
+      gl.uniform2i(supportSize, supportPoints ? layer.width : 0, layer.height);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.colorMask(false, false, false, false);
+      gl.drawElements(gl.TRIANGLES, surface.indices.length, gl.UNSIGNED_INT, 0);
+      gl.colorMask(true, true, true, true);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+      gl.drawElements(gl.TRIANGLES, surface.indices.length, gl.UNSIGNED_INT, 0);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      gl.bindVertexArray(null);
     };
   }
 
-  let meshPass;
-  function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels, moving = false, fit = false, mesh = null) {
-    if (gl.isContextLost()) throw new Error('WebGL context lost');
-    resize(Math.round(width * ratio), Math.round(height * ratio));
+  function createSamplePass() {
+    const shader = program(`
+      layout(location=0) in uvec3 sampleData;
+      uniform bool compactPixels;
+      uniform uvec2 extent;
+      flat out vec3 tint;
+      void main() {
+        uint id = compactPixels ? sampleData.x | ((sampleData.y & 255u) << 16u) : sampleData.x;
+        vec2 xy = vec2(id % extent.x, id / extent.x) + .5;
+        gl_Position = vec4((2. * xy / vec2(extent) - 1.) * vec2(1., -1.), 0., 1.);
+        gl_PointSize = 1.;
+        uint c = compactPixels ? (sampleData.y >> 8u) | (sampleData.z << 8u) : sampleData.y;
+        tint = vec3(c & 255u, (c >> 8u) & 255u, c >> 16u) / 255.;
+      }`, `
+      flat in vec3 tint;
+      uniform bool masked;
+      uniform sampler2D occupied;
+      out vec4 color;
+      void main() {
+        if (masked) {
+          ivec2 p = ivec2(gl_FragCoord.xy);
+          p.y = textureSize(occupied, 0).y - 1 - p.y;
+          if (texelFetch(occupied, p, 0).a > 0.) discard;
+        }
+        color = vec4(tint, 1.);
+      }`);
+    const extent = gl.getUniformLocation(shader, 'extent');
+    const compactPixels = gl.getUniformLocation(shader, 'compactPixels');
+    const masked = gl.getUniformLocation(shader, 'masked');
+    const occupied = gl.getUniformLocation(shader, 'occupied');
+    const array = gl.createVertexArray(), packed = gl.createBuffer();
+    gl.bindVertexArray(array);
+    gl.bindBuffer(gl.ARRAY_BUFFER, packed);
+    gl.enableVertexAttribArray(0);
+    let previous, mask;
+    return (samples, canvas) => {
+      if (!canvas && mask) { gl.deleteTexture(mask); mask = null; }
+      if (!samples) {
+        if (previous) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, packed);
+          gl.bufferData(gl.ARRAY_BUFFER, 0, gl.STATIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, null);
+          previous = null;
+        }
+        return;
+      }
+      const { pixels, bytes, offsets, stride, w, h, probe } = samples;
+      if (probe && !canvas) {
+        // A single-pixel query BEFORE drawing the optional layer prevents
+        // inspection of a sample hidden by a point, fitted or inferred face.
+        const rgba = new Uint8Array(4);
+        gl.readPixels(probe.x, h - 1 - probe.y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        probe.visible = !rgba[3];
+      }
+      gl.bindVertexArray(array);
+      if (previous !== (samples.token ??= {})) {
+        const [r,g,b] = offsets, pages = samples.pages;
+        const data = pages ? new Uint16Array(3 * pixels.length) : new Uint32Array(2 * pixels.length);
+        // Convert only the GPU copy. U16 channels can be unaligned, even
+        // within the same row as U8. Both vertex layouts use the same RGB.
+        const wide = offsets[3];
+        const view = wide && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const channel = (at, bit) => wide & bit ? Math.round(view.getUint16(at, true) / 257) : bytes[at];
+        const color = wide
+          ? k => channel(k+r,1) | channel(k+g,2) << 8 | channel(k+b,4) << 16
+          : k => bytes[k+r] | bytes[k+g] << 8 | bytes[k+b] << 16;
+        if (pages) {
+          // Exact 24-bit pixel and RGB. No extra GPU storage for more rows.
+          for (let p=0; p+1<pages.length; p++) {
+            for (let i=pages[p]; i<pages[p+1]; i++) {
+              const rgb = color(i*stride);
+              data[3*i] = (p << 8) | pixels[i];
+              data[3*i+1] = (p >>> 8) | ((rgb & 255) << 8);
+              data[3*i+2] = rgb >>> 8;
+            }
+          }
+        } else for (let i = 0; i < pixels.length; i++) {
+          data[2*i] = pixels[i];
+          data[2*i+1] = color(i*stride);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, packed);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        if (pages) gl.vertexAttribIPointer(0, 3, gl.UNSIGNED_SHORT, 6, 0);
+        else gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, 0);
+        previous = samples.token;
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        // A rejected allocation can leave the previous view's buffer intact.
+        if (gl.getError() !== gl.NO_ERROR) { gl.bindVertexArray(null); return false; }
+      }
+      gl.useProgram(shader);
+      gl.uniform2ui(extent, w, h);
+      gl.uniform1i(compactPixels, samples.pages ? 1 : 0);
+      gl.uniform1i(masked, !!canvas);
+      gl.uniform1i(occupied, canvas ? 8 : 0);
+      if (canvas) {
+        // Keep even partially covered pixels of the displayed projection.
+        // Unit 7 belongs to the cached inference support bands.
+        gl.activeTexture(gl.TEXTURE8);
+        gl.bindTexture(gl.TEXTURE_2D, mask ??= gl.createTexture());
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, gl.ALPHA, gl.UNSIGNED_BYTE, canvas);
+        // Never draw without a valid visibility mask, including on a
+        // failed allocation that left an older texture bound.
+        if (gl.getError() !== gl.NO_ERROR) { gl.bindVertexArray(null); return false; }
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+      gl.drawArrays(gl.POINTS, 0, pixels.length);
+      if (probe && canvas) {
+        const rgba = new Uint8Array(4);
+        gl.readPixels(probe.x, h-1-probe.y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        probe.visible = !!rgba[3];
+      }
+      gl.disable(gl.BLEND);
+      gl.bindVertexArray(null);
+    };
+  }
+
+  let meshPass, inferencePass, lastPoints, samplePass;
+  let canBlit = true;
+  const meshComposites = [];
+  // Check a proposed pixel against all original disks before moving any
+  // center. The grid includes expanded footprints and aligned singletons.
+  function retainTinyPoints(misses, used, size, depthPerPixel) {
+    const w = layer.width, h = layer.height;
+    const cols = Math.ceil(w / 8), rows = Math.ceil(h / 8);
+    if (cols * rows > 1048576) return;
+    const heads = new Int32Array(cols * rows), next = new Int32Array(used / 13);
+    let maximum = 1;
+    for (let i = 0, j = 0; j < used; i++, j += 13) {
+      const x = (packed[j] + 1) * w * .5, y = (1 - packed[j + 1]) * h * .5;
+      if (!(x >= 0 && y >= 0 && x <= w && y <= h)) continue;
+      const key = Math.min(rows - 1, y >> 3) * cols + Math.min(cols - 1, x >> 3);
+      next[i] = heads[key];
+      heads[key] = i + 1;
+      maximum = Math.max(maximum, size * (1 + packed[j + 2] * .17) * packed[j + 8]);
+    }
+    const range = Math.ceil((maximum * .5 + 1.04) / 8);
+    // Guard the one-pixel rim of a nearer supported surface. Match the
+    // local fit's depth spread, converted from window to projected depth.
+    const depthLimit = 4 * Math.min(.004, 8 * depthPerPixel);
+    let budget = 500000;
+    search: for (let i = 0; i < misses.length; i += 3) {
+      const target = misses[i], cx = misses[i + 1], cy = misses[i + 2];
+      const col = cx >> 3, row = cy >> 3;
+      for (let y = Math.max(0, row - range); y <= Math.min(rows - 1, row + range); y++) {
+        for (let x = Math.max(0, col - range); x <= Math.min(cols - 1, col + range); x++) {
+          for (let q = heads[y * cols + x] - 1; q >= 0; q = next[q] - 1) {
+            if (--budget < 0) return; // Dense stacks keep the original rendering.
+            const j = q * 13;
+            if (j === target) continue;
+            const dx = (packed[j] + 1) * w * .5 - cx;
+            const dy = (1 - packed[j + 1]) * h * .5 - cy;
+            const r = .5 * Math.max(1, size * (1 + packed[j + 2] * .17) * packed[j + 8]) + .04;
+            const delta = packed[j + 2] - packed[target + 2];
+            const distance2 = dx * dx + dy * dy;
+            if (distance2 <= r * r ||
+                (delta > 0 && Math.abs(dx) <= .501 && Math.abs(dy) <= .501) ||
+                (delta > depthLimit && packed[j + 12] && distance2 <= (r + 1) ** 2)) {
+              misses[i] = -1;
+              continue search;
+            }
+          }
+        }
+      }
+    }
+    for (let i = 0; i < misses.length; i += 3) {
+      const j = misses[i];
+      if (j < 0) continue;
+      packed[j] = 2 * misses[i + 1] / w - 1;
+      packed[j + 1] = 1 - 2 * misses[i + 2] / h;
+    }
+  }
+
+  // The viewer has already reset core, support and pixel snapping for
+  // quick LOD frames. Keep the CPU doubles and the same 13-float VAO.
+  function packMotion(points, width, height, project, out) {
+    for (let j = 0, i = 0; j < points.length; j++) {
+      const p = points[j], xyz = p.coord, rgb = p.rgb;
+      project(xyz[0], xyz[1], xyz[2], p);
+      out[i++] = 2 * p.sx / width - 1;
+      out[i++] = 1 - 2 * p.sy / height;
+      out[i++] = p.depth;
+      out[i++] = rgb[0];
+      out[i++] = rgb[1];
+      out[i++] = rgb[2];
+      out[i++] = p.i + 1;
+      out[i++] = p.changed ? 1 : 0;
+      out[i++] = p.sizeFactor;
+      out[i++] = 0;
+      out[i++] = 0;
+      out[i++] = 0;
+      out[i++] = 0;
+    }
+  }
+
+  function drawPoints(points, width, height, ratio, size, mark, view, lighting, surfels,
+                      moving, pointsOnly, useMesh, depthPerPixel, motionCamera) {
     // Don't reallocate on each switch between the full LOD and a preview.
     // Release larger whole-file buffers when returning to smaller views.
     const used = points.length * 13;
@@ -605,7 +1027,6 @@ function createDepthRenderer(onLoss) {
       packed = new Float32Array(used);
     }
     const needsNormals = lighting || surfels;
-    const useMesh = mesh?.length && !needsNormals && !moving && !mark && view.zoom >= 2;
     if (needsNormals && normalPoints !== points) {
       normals = cachedSurfaceNormals(points);
       normalPoints = points;
@@ -613,10 +1034,16 @@ function createDepthRenderer(onLoss) {
     let i = 0, expanded = false, enhanced = false;
     const zeroNormal = [0, 0, 0, 0];
     const scaleX = layer.width / width, scaleY = layer.height / height;
-    for (let index = 0; index < points.length; index++) {
+    // Only settled, unlit LOD sprites use this fallback. The small margin
+    // avoids snapping points on the rasterizer's subpixel rounding boundary.
+    const probe = !moving && !mark && !needsNormals && points[0]?.sizeFactor !== undefined;
+    const misses = [];
+    if (motionCamera) packMotion(points, width, height, motionCamera, packed);
+    else for (let index = 0; index < points.length; index++) {
       const point = points[index];
-      let x = 2 * point.sx / width - 1, y = 1 - 2 * point.sy / height;
-      if (point.pixelCenter && !point.coreFactor) {
+      const rawX = 2 * point.sx / width - 1, rawY = 1 - 2 * point.sy / height;
+      let x = rawX, y = rawY;
+      if (!pointsOnly && point.pixelCenter && !point.coreFactor) {
         // At a pixel corner a tiny circular sprite can miss every fragment.
         // Use the same physical pixel as pick(), leaving the projection and
         // source untouched. Preserve larger disks that cover the center.
@@ -628,6 +1055,15 @@ function createDepthRenderer(onLoss) {
           y = 1 - 2 * cy / layer.height;
         }
       }
+      if (probe && !point.pixelCenter && !point.coreFactor && !point.surfaceSupport &&
+          point.sx >= 0 && point.sx < width && point.sy >= 0 && point.sy < height && Math.abs(point.depth) <= 2) {
+        const d = Math.max(1, size * ratio * (1 + point.depth * .17) * point.sizeFactor);
+        if (d < Math.SQRT2) {
+          const px = point.sx * scaleX, py = point.sy * scaleY;
+          const cx = Math.floor(px) + .5, cy = Math.floor(py) + .5;
+          if ((px - cx) ** 2 + (py - cy) ** 2 > (.5 * d + .032) ** 2) misses.push(i, cx, cy);
+        }
+      }
       packed[i++] = x;
       packed[i++] = y;
       packed[i++] = point.depth;
@@ -636,18 +1072,21 @@ function createDepthRenderer(onLoss) {
       packed[i++] = point.rgb[2];
       packed[i++] = point.i + 1;
       packed[i++] = point.changed ? 1 : 0;
-      packed[i++] = point.sizeFactor ?? 1;
+      // sizeLodPoints records the original size before enlarging a disk.
+      // Recover that pass without modifying points or the cached projection.
+      packed[i++] = pointsOnly && point.coreFactor ? point.coreFactor : point.sizeFactor ?? 1;
       const normal = needsNormals ? normals[index] : zeroNormal;
-      packed[i++] = useMesh ? 2 * point.sx / width - 1 : normal[0];
-      packed[i++] = useMesh ? 1 - 2 * point.sy / height : normal[1];
+      packed[i++] = useMesh ? rawX : normal[0];
+      packed[i++] = useMesh ? rawY : normal[1];
       packed[i++] = useMesh ? point.depth : normal[2];
-      const core = !needsNormals && point.coreFactor > 0 && point.coreFactor < point.sizeFactor
+      const core = !pointsOnly && !needsNormals && point.coreFactor > 0 && point.coreFactor < point.sizeFactor
         ? point.coreFactor : 0;
       if (core) expanded = true;
-      const coverage = core || (!needsNormals && point.surfaceSupport ? -1 : 0);
+      const coverage = core || (!pointsOnly && !needsNormals && point.surfaceSupport ? -1 : 0);
       if (coverage) enhanced = true;
       packed[i++] = needsNormals ? normal[3] : coverage;
     }
+    if (misses.length) retainTinyPoints(misses, used, size * ratio, depthPerPixel);
     // A provisional pose is never picked: syncFrame(true) first redraws
     // the exact ID buffer. Draw opaque motion sprites directly into the
     // canvas depth buffer, avoiding the extra ID attachment and full blit.
@@ -688,16 +1127,51 @@ function createDepthRenderer(onLoss) {
     if (direct) {
       gl.bindVertexArray(null);
       gl.disable(gl.DEPTH_TEST);
-      return layer;
+      return null;
     }
-    const depthPerPixel = .25 / (Math.min(width * .36, height * .60) * view.zoom);
     const closeUp = enhanced && view.zoom >= 2 && !mark;
     const blended = closeUp && blendProgram
       ? accumulate(points, size, ratio, depthPerPixel) : false;
+    return { closeUp, blended };
+  }
+
+  function draw(points, width, height, ratio, size, strength, mark, view, lighting, surfels,
+                moving = false, fit = false, mesh = null, inferred = null, markInfer = true, pointsOnly = false,
+                pointLayer = null, showSupport = false, samples = null, separate = false, motionCamera = null) {
+    if (gl.isContextLost()) throw new Error('WebGL context lost');
+    if (samplePass && !samples) samplePass(null);
+    resize(Math.round(width * ratio), Math.round(height * ratio));
+    const depthPerPixel = .25 / (Math.min(width * .36, height * .60) * view.zoom);
+    const canMesh = !lighting && !surfels && !moving && !mark && !pointsOnly && view.zoom >= 2;
+    const key = canMesh && pointLayer;
+    // Only the immediately preceding point targets (including IDs) and VAO
+    // can be reused. Mesh and inference write to separate targets.
+    if (!key || lastPoints?.key !== key || lastPoints.ratio !== ratio) {
+      lastPoints = null;
+      const result = drawPoints(points, width, height, ratio, size, mark, view, lighting, surfels,
+        moving, pointsOnly, canMesh && (key || mesh?.length), depthPerPixel, motionCamera);
+      if (!result) return layer;
+      lastPoints = { key, ratio, ...result };
+    }
+    const { closeUp, blended } = lastPoints;
+    const useMesh = mesh?.length && canMesh;
+    const base = lastPoints.base;
+    const hasBase = !!(base && (!base.mesh || (useMesh && base.mesh === mesh)) &&
+      base.strength === strength && base.fit === fit && base.depthPerPixel === depthPerPixel);
+    lastPoints.base = null;
     let pass = original;
-    if (useMesh) {
+    // Samples can arrive before the mesh. In that case every pixel
+    // of the stored image is still usable, with no mesh raster needed.
+    if (useMesh || hasBase) {
       meshPass ??= createMeshPass();
-      pass = meshPass(mesh, closeUp && fit);
+      pass = meshComposites[Number(closeUp && fit)] ??= composite(closeUp && fit, true);
+      if (inferred?.indices.length) inferencePass ??= createInferencePass();
+      if (useMesh) {
+        gl.bindVertexArray(vao);
+        meshPass.drawFaces(mesh, hasBase);
+        if (hasBase) base.mesh = mesh;
+      }
+      if (hasBase) lastPoints.base = base;
     } else if (closeUp && fit && !moving) {
       pass = reconstruction ??= composite(true);
     }
@@ -717,7 +1191,8 @@ function createDepthRenderer(onLoss) {
     }
     gl.useProgram(pass.shader);
     // Fractional device scales can round the two framebuffer axes differently.
-    if (pass.xy) gl.uniform2f(pass.pixelToCss, 1 / scaleX, 1 / scaleY);
+    if (pass.xy) gl.uniform2f(pass.pixelToCss, 1 / (layer.width / width), 1 / (layer.height / height));
+    if (useMesh || hasBase) gl.uniform1i(pass.hasBase, hasBase);
     gl.uniform1f(pass.strength, strength);
     gl.uniform1f(pass.ratio, ratio);
     gl.uniform1i(pass.mark, mark);
@@ -725,6 +1200,30 @@ function createDepthRenderer(onLoss) {
     gl.uniform1i(pass.enhanced, closeUp);
     gl.uniform1i(pass.blended, blended);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (canBlit && key && !useMesh && !hasBase && layer.width * layer.height >= 3000000 &&
+        layer.width === gl.drawingBufferWidth && layer.height === gl.drawingBufferHeight) {
+      try {
+        meshPass ??= createMeshPass();
+        canBlit = meshPass.storeBase();
+        if (canBlit) lastPoints.base = { strength, fit, depthPerPixel };
+      } catch {
+        canBlit = false;
+      }
+    }
+    if (useMesh && inferred?.indices.length) {
+      inferencePass(inferred, width, height, markInfer ? ratio : 0, showSupport ? points : null);
+    }
+    if (samples && canMesh && samples.w === layer.width && samples.h === layer.height) {
+      try {
+        samplePass ??= createSamplePass();
+        if (!separate && samplePass(samples) === false) samples.failed = true;
+      } catch {
+        // Optional resources must not turn off the mesh or inference layer.
+        gl.bindVertexArray(null);
+        gl.disable(gl.BLEND);
+        samples.failed = true;
+      }
+    }
     return layer;
   }
 
@@ -758,5 +1257,24 @@ function createDepthRenderer(onLoss) {
     return hit;
   }
 
-  return { draw, pick };
+  function overlay(samples, target) {
+    try {
+      if (!samplePass || gl.isContextLost() || samplePass(samples, target.canvas) === false) return false;
+    } catch {
+      gl.bindVertexArray(null);
+      gl.disable(gl.BLEND);
+      return false;
+    }
+    target.save();
+    target.resetTransform();
+    target.drawImage(layer, 0, 0);
+    target.restore();
+    return true;
+  }
+  // A large bookmark may reuse the live raster, never request a new one.
+  function hasRaster(w, h) {
+    return ready && !gl.isContextLost() && w <= limit && h <= limit &&
+      layer.width === w && layer.height === h && gl.drawingBufferWidth === w && gl.drawingBufferHeight === h;
+  }
+  return { draw, pick, overlay, hasRaster, releaseSamples: () => samplePass?.(null) };
 }

@@ -4,12 +4,16 @@ function cameraProjection(width, height, view) {
   const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
   const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
   const scale = Math.min(width * .36, height * .60) * view.zoom;
+  // Pan is a shift of the optical center in focal-length units. Keep the
+  // same mapping in this self-contained function for LOD and full-file edits.
+  const ox = width / 2 + (view.panX ?? 0) * scale;
+  const oy = height * .48 + (view.panY ?? 0) * scale;
   return (x, y, z, out) => {
     const cross = x * sy + y * cy;
     out.depth = cross * cp + z * sp;
     const factor = scale / (1 - out.depth * .22);
-    out.sx = width / 2 + (x * cy - y * sy) * factor;
-    out.sy = height * .48 + (cross * sp - z * cp) * factor;
+    out.sx = ox + (x * cy - y * sy) * factor;
+    out.sy = oy + (cross * sp - z * cp) * factor;
     return out;
   };
 }
