@@ -7,14 +7,11 @@ conversion, or extract fields such as ring numbers, timestamps and descriptors.
 用 MoonBit 读写和比较 PCD 0.7 点云文件。按名称提取坐标用于计算，转存时保留完整字段、组织结构和视点。
 核心库只依赖 MoonBit 标准库，运行时无需 PCL、GPU 或传感器。
 
-**Local candidate `0.2.0`.** Use the [local workspace instructions](README.mbt.md#add-to-a-moonbit-project)
-for binary ranges, point edits, filters, nearest neighbors and spatial levels
-of detail. [Mooncakes](https://mooncakes.io/docs/czm657/moonpcd) carries
-the earlier `0.1.0` release. The CLI targets Linux x86-64 Native, including
-WSL2. The library examples also run in a JavaScript consumer.
+Install the `0.2.0` library with `moon add czm657/moonpcd@0.2.0`.
+The [API guide](README.mbt.md#add-to-a-moonbit-project) includes examples for
+Native and JavaScript. Build the standalone CLI from source on Linux x86-64 or WSL2.
 
-本地候选版为 `0.2.0`。新接口请通过本地工作区接入。Mooncakes 上的 `0.1.0`
-和当前在线演示仍对应较早的版本。
+Mooncakes 的 `0.2.0` 提供核心库。完整仓库还包含可离线构建的三维查看器。
 
 [中文快速上手](docs/quickstart.zh-CN.md) · [Library API and install guide](README.mbt.md) · [CLI](#build-test-and-run-the-cli)
 

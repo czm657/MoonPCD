@@ -6,17 +6,16 @@ Ubuntu 中构建和运行。
 
 ## 版本与使用方式
 
-这份手册对应本地候选版 **0.2.0**。[Mooncakes](https://mooncakes.io/docs/czm657/moonpcd)
-已发布的 0.1.0 可用于基础读写和比较。试用分段取点、全量框选、滤波和空间索引时，请使用候选版。
+这份手册对应 **0.2.0**。核心库可从 [Mooncakes](https://mooncakes.io/docs/czm657/moonpcd) 安装。
 
-- **命令行**可从仓库或解压后的候选 ZIP 运行，下面的示例使用随包提供的合成点云。
-- **作为 MoonBit 依赖**。将库包解压到 `moonpcd/`，在同级目录创建 `app/` 和 `moon.work`，按 [API 文档](../README.mbt.md#add-to-a-moonbit-project)添加导入。示例中的 `example/consumer` 是调用方，依赖版本为 `czm657/moonpcd@0.2.0`。本地工作区直接使用解压后的代码。
+- **命令行**可从仓库或解压后的源码 ZIP 运行，下面的示例使用随包提供的合成点云。
+- **作为 MoonBit 依赖**。在调用方模块目录运行 `moon add czm657/moonpcd@0.2.0`，再按 [API 文档](../README.mbt.md#add-to-a-moonbit-project)添加包导入和示例。
 - **看三维点云**。完整源码含 `integrations/viewer`，库包不含查看器。从完整源码根目录运行 `python3 integrations/viewer/build.py`，双击 `_build/moonpcd-viewer.html`。加 `--pages` 可另建静态演示，默认显示合成道路上的变化点和前后值。[在线演示](https://czm657.github.io/MoonPCD/)仍是较早的版本。
 
 ## 构建与自检
 
 安装 [MoonBit 工具链](https://www.moonbitlang.com/download)，然后在仓库根目录运行。
-仓库的 CI 使用固定的 moonc v1.0.0-rc2+ca74ebe6d。可用
+仓库的 CI 使用固定的 moonc v1.0.0-rc3+59b6157b9。可用
 `bash tools/install-ci-moonbit.sh /tmp/moonpcd-toolchain` 安装同一套工具链，再把
 该目录设为 `MOON_HOME` 并把其 `bin` 加入 `PATH`。
 

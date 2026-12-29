@@ -2,23 +2,15 @@
 
 `czm657/moonpcd` reads, writes and compares PCD 0.7 in MoonBit. The public library works on bytes and typed point records. File I/O belongs to the caller. The verified consumers use the Linux x86-64 Native backend and the JavaScript backend. The CLI examples target Linux Native, including WSL2.
 
-**Local candidate `0.2.0`.** The published [Mooncakes package](https://mooncakes.io/docs/czm657/moonpcd)
-is `0.1.0`. Use the local sources for the filtering and level-of-detail examples below.
-
 ## Add to a MoonBit project
 
-Extract the candidate library ZIP into `moonpcd/` beside your application
-directory `app/`. You can also put the full source tree there. Each module
-has its own `moon.mod` and `moon.pkg`. In their parent directory put the
-following in `moon.work` to resolve the dependency locally.
+Run this from an existing MoonBit project's directory:
 
-`moon.work`
-
-```text
-members = ["moonpcd", "app"]
+```sh
+moon add czm657/moonpcd@0.2.0
 ```
 
-Add the dependency to `app/moon.mod` and the package import to `app/moon.pkg`.
+For a minimal `app/` with no other dependencies, the module and package files look as follows.
 Keep `for "test"` for an example copied into `app/consumer_test.mbt`. For
 ordinary package source, omit that suffix.
 
@@ -45,6 +37,15 @@ Run the tests from `app/` with the MoonBit toolchain and Node.js installed.
 ```sh
 moon test . --target native
 moon test . --target js
+```
+
+To work against a source checkout or an extracted source package, put it in
+`moonpcd/` beside `app/` and use the following workspace file in their parent directory.
+
+`moon.work`
+
+```text
+members = ["moonpcd", "app"]
 ```
 
 ## Create records, round-trip all encodings and find a change
