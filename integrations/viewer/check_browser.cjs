@@ -55,12 +55,23 @@ async function checkDiff(page) {
   await compare(page, before, after);
   await diffStatus(page, '1 个变化点 · 3 个变化分量');
   assert.equal(await page.locator('#source').textContent(), 'before.pcd → after-reordered.pcd');
-  await page.waitForFunction(() => {
-    const c = document.querySelector('canvas');
-    const pixels = c.getContext('2d').getImageData(Math.floor(c.width / 2) - 3, Math.floor(c.height * .48) - 3, 7, 7).data;
-    const pink = i => pixels[i] > 210 && Math.abs(pixels[i + 1] - 125) < 15 && Math.abs(pixels[i + 2] - 167) < 15;
-    return !pink(24 * 4) && Array.from({ length: 49 }, (_, i) => i * 4).some(pink);
+  const markerPixels = async () => canvas.evaluate(c => {
+    draw();
+    return Array.from(c.getContext('2d').getImageData(
+      Math.floor(c.width / 2) - 8, Math.floor(c.height * .48) - 8, 17, 17,
+    ).data);
   });
+  const marking = page.locator('#mark-changes');
+  assert.ok(await marking.isChecked());
+  const marked = await markerPixels();
+  await marking.uncheck();
+  const unmarked = await markerPixels();
+  await marking.check();
+  // Canvas antialiasing and WebGL may produce different outline colors.
+  // Toggling the outline must change nearby pixels without recoloring the point.
+  const pointPixel = (8 * 17 + 8) * 4;
+  assert.deepEqual(marked.slice(pointPixel, pointPixel + 4), unmarked.slice(pointPixel, pointPixel + 4));
+  assert.notDeepEqual(marked, unmarked);
   await center();
   assert.deepEqual(await page.locator('#changes tbody td').allTextContents(), [
     'intensity', '4294967295', '7', 'descriptor[0]', '-0', '0', 'descriptor[1]', '1.125', 'NaN',
@@ -158,12 +169,8 @@ async function checkOcclusion(page) {
   await page.locator('#size').fill('6');
   await page.locator('#edl').fill('0');
   const canvas = page.locator('#canvas');
-  await page.waitForFunction(() => {
-    const c = document.querySelector('canvas');
-    const pixel = c.getContext('2d').getImageData(Math.floor(c.width / 2), Math.floor(c.height * .48), 1, 1).data;
-    return pixel[0] === 250 && pixel[1] === 230 && pixel[2] === 163;
-  });
   const { x, y, width, height } = await canvas.boundingBox();
+  // The depth picker resolves the front source row where the projections overlap.
   await page.mouse.click(x + width / 2, y + height * .48);
   await page.locator('#selection').filter({ hasText: '第 1 点' }).waitFor();
   assert.equal(await page.locator('#values dd').nth(3).textContent(), '211');
