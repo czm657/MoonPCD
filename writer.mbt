@@ -121,6 +121,13 @@ fn write_header(meta : Metadata, encoding : Encoding) -> Bytes raise PcdError {
 }
 
 ///|
+/// A normalized DATA binary header for this cloud, including its shape and
+/// viewpoint. Write it followed by records() to avoid copying the payload.
+pub fn Cloud::binary_header(self : Cloud) -> Bytes raise PcdError {
+  write_header(self.meta, Binary)
+}
+
+///|
 /// Encode a complete file. Normalize the header, preserving the source schema and pose.
 pub fn encode(cloud : Cloud, mode : Encoding) -> Bytes raise PcdError {
   let header = write_header(cloud.meta, mode)

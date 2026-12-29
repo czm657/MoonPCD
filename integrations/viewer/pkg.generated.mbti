@@ -20,6 +20,8 @@ pub fn edit_size(Bytes) -> Preview
 
 pub fn edit_spatial_filter(Bytes, String, Double, Int32) -> Preview
 
+pub fn geometry_source(Bytes, Double) -> Preview
+
 pub fn lod_session(Bytes, Double) -> Preview
 
 pub fn preview(Bytes) -> Preview

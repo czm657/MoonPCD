@@ -17,10 +17,77 @@
       <button id="dense-demo" type="button">设备近景</button>
       <button id="color-demo" type="button" hidden>彩色实扫</button>
       <button id="compare" type="button">比较 PCD</button>
+      <button id="geometry-open" type="button">几何比较</button>
       <button id="open" class="primary" type="button" title="也可将一份 PCD 和一份书签 JSON 一起拖到此处">打开 PCD <span aria-hidden="true">↗</span></button>
       <input id="file" type="file" accept=".pcd" hidden>
     </div>
   </header>
+  <dialog id="geometry-dialog" aria-labelledby="geometry-title">
+    <form id="geometry-form" method="dialog">
+      <h2 id="geometry-title">几何比较</h2>
+      <p>选择已在同一坐标系的点云。两侧各对全部有效 XYZ 计算最近邻距离。遮挡和采样密度也会产生距离变化。</p>
+      <div class="geometry-pair">
+        <div>
+          <label for="geometry-before">变更前 PCD</label>
+          <input id="geometry-before" type="file" accept=".pcd" required>
+          <label for="geometry-before-index">变更前索引（可选）</label>
+          <input id="geometry-before-index" type="file" accept=".mpcidx">
+        </div>
+        <div>
+          <label for="geometry-after">变更后 PCD</label>
+          <input id="geometry-after" type="file" accept=".pcd" required>
+          <label for="geometry-after-index">变更后索引（可选）</label>
+          <input id="geometry-after-index" type="file" accept=".mpcidx">
+        </div>
+      </div>
+      <div class="geometry-settings">
+        <label for="geometry-threshold">距离阈值 <input id="geometry-threshold" type="number" min="0" step="any" value="0.1" required></label>
+        <label for="geometry-unit">坐标单位 <input id="geometry-unit" type="text" maxlength="80" placeholder="如 m"></label>
+        <button id="geometry-clear-indexes" type="button">清除配套索引</button>
+      </div>
+      <div class="dialog-actions">
+        <button id="geometry-cancel-run" type="button" hidden>取消计算</button>
+        <button id="geometry-close" type="button">关闭</button>
+        <button class="primary" id="geometry-start" type="submit">开始比较</button>
+      </div>
+    </form>
+    <p id="geometry-status" role="status"></p>
+    <section id="geometry-result" hidden aria-label="双向结果">
+      <p id="geometry-result-meta"></p>
+      <div class="geometry-table"><table>
+        <thead><tr><th>方向</th><th>原始点</th><th>有效 XYZ</th><th>排除 NaN</th><th>已匹配</th>
+          <th>无近邻</th><th>超阈值 / 分母</th><th>超阈比例</th><th>有限最大距离</th><th>距离溢出</th></tr></thead>
+        <tbody id="geometry-stats"></tbody>
+      </table></div>
+      <div class="geometry-settings">
+        <label for="geometry-view">机位 <select id="geometry-view"><option value="top">俯视</option><option value="angle">斜视</option></select></label>
+        <label for="geometry-candidate">候选记录 <select id="geometry-candidate"></select></label>
+        <span class="geometry-key"><i></i> 阈值以内 <i></i> 高于阈值 <i></i> 无近邻</span>
+      </div>
+      <div class="geometry-pair" id="geometry-images">
+        <figure><figcaption>变更前 → 变更后</figcaption><canvas id="geometry-forward" width="520" height="340" aria-label="变更前按到变更后的距离着色"></canvas></figure>
+        <figure><figcaption>变更后 → 变更前</figcaption><canvas id="geometry-backward" width="520" height="340" aria-label="变更后按到变更前的距离着色"></canvas></figure>
+      </div>
+      <p id="geometry-selected" role="status"></p>
+      <div class="geometry-pair geometry-records">
+        <div><h3>该点原始字段</h3><table><tbody id="geometry-source-fields"></tbody></table></div>
+        <div><h3>对应近邻原始字段</h3><table><tbody id="geometry-peer-fields"></tbody></table></div>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="lod-index-dialog" aria-labelledby="lod-index-title">
+    <form id="lod-index-form" method="dialog">
+      <h2 id="lod-index-title">导入空间索引</h2>
+      <label for="lod-index-file">当前 PCD 的 .mpcidx 文件</label>
+      <input id="lod-index-file" type="file" accept=".mpcidx" required>
+      <label><input id="lod-index-full" type="checkbox"> 完整核验源文件（读取全部原始字节）</label>
+      <p>快速核验会检查文件头、长度、修改时间和三段原始数据。只有完整核验覆盖全部原始字节。</p>
+      <div class="dialog-actions">
+        <button id="lod-index-cancel" type="button">取消</button>
+        <button id="lod-index-import" class="primary" type="submit">导入</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="companion-dialog" aria-labelledby="companion-title">
     <h2 id="companion-title">一起打开点云和书签？</h2>
     <p id="companion-files" style="overflow-wrap:anywhere;white-space:pre-line"></p>
@@ -143,9 +210,12 @@
         </span>
         </div>
         <button id="lod-release" type="button" hidden>释放索引</button>
+        <button id="lod-load-index" type="button" hidden>导入索引</button>
+        <button id="lod-save-index" type="button" hidden>保存索引</button>
         <label id="lod-samples-label" style="grid-column:1 / -1" hidden title="每条附加记录最多显示一个物理像素，点按可查原始值。含 U16 通道时只用已读记录，回访时附加点可能减少。"><input id="lod-samples" type="checkbox"> 大画布附加实测点（实验）</label>
         <output id="lod-sample-note" role="status" style="grid-column:1 / -1;flex:1 1 0;min-width:min(100%,28em);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px" hidden></output>
         <output id="lod-status" role="status"></output>
+        <output id="lod-index-status" role="status" hidden></output>
       </div>
       <section id="edit-bar" aria-label="批量编辑" hidden>
         <div class="edit-tools">
@@ -292,6 +362,7 @@
   <script id="infer-source" type="text/plain"><!-- INFER --></script>
   <script><!-- EDITOR --></script>
   <script><!-- SPATIAL --></script>
+  <script><!-- GEOMETRY --></script>
   <!-- SPARK -->
   <script><!-- APP --></script>
 </body>

@@ -5,10 +5,14 @@
 Mooncakes 上的 0.1.0 与在线演示保留原状。0.2.0 是本地清单版本，尚未发布。
 新版本增加点记录编辑、四种滤波、分段读取、近邻查询与空间索引。
 
-在完整工程根目录运行 `python3 tools/check_package.py`。脚本核对近邻、ROS 2、LAS 和查看器的
+在完整工程根目录运行 `python3 tools/check_package.py`。脚本核对近邻、记录验收、ROS 2、LAS 和查看器的
 MoonPCD 依赖版本，再从本地生成的库包检查许可证、清单、核心源码与可执行示例。
 验证某一份可信的完整源码快照时，用 `python3 tools/check_package.py --source-zip path/to/source.zip`。
 可查阅[中文快速上手](quickstart.zh-CN.md#构建与自检)了解两种包的区别。
+
+本轮新增[跨库读写复现](readwrite-comparison.zh-CN.md)和[按 ID 验收的独立示例](quickstart.zh-CN.md#导出后点序变了属性还对吗)。
+复核时应将独立示例通过、第三方实际采用和对外发布分开记录。请试用者只反馈工具链版本、操作、
+期望与实际输出、遇到的阻碍和复现所需的合成样例。未经授权不收集原始业务点云或个人信息。
 
 发布前仍需复查注册表的可用版本和权限。发布后应在无本地 `moon.work` 的项目里依赖
 `czm657/moonpcd@0.2.0`，按打包的 API 示例分别运行 Native 和 JS 测试。在线演示由单独工作流部署，

@@ -6,8 +6,35 @@ extern "js" fn lod_session_output(
   add : (Int32, Bytes) -> String,
   finish : () -> Preview,
   view : (Int32, (Double, Double, Double, Double, Double, Double) -> Double) -> Preview,
+  save : (Bytes, Bytes, Bytes, Double, Bytes) -> Preview,
+  load : (Bytes, Bytes) -> Preview,
 ) -> Preview =
-  #|(info, scan, begin, add, finish, view) => ({ info: JSON.parse(info), scan, begin, add, finish, view })
+  #|(info, scan, begin, add, finish, view, save, load) => ({ info: JSON.parse(info), scan, begin, add, finish, view, save, load })
+
+///|
+extern "js" fn lod_loaded(
+  info : String,
+  quick : Bytes,
+  full : Bytes,
+  modified : Double,
+  extra : Bytes,
+  start : Int32,
+  length : Int32,
+) -> Preview =
+  #|(info, quick, full, modified, extra, start, length) => ({
+  #|  info: JSON.parse(info), quick, full, modified, extra: extra.subarray(start, start + length)
+  #|})
+
+///|
+fn lod_stats(tree : @pcd.LodTree, stride : Int32, blocks : Int32) -> String {
+  let schema : Json = {
+    "samples": ToJson::to_json(tree.samples),
+    "depth": ToJson::to_json(tree.depth),
+    "recordBytes": ToJson::to_json(tree.samples * stride),
+    "blocks": ToJson::to_json(blocks),
+  }
+  schema.stringify()
+}
 
 ///|
 fn lod_block(
@@ -30,25 +57,12 @@ pub fn lod_session(prefix : Bytes, size : Double) -> Preview {
       .min(262144)
       .min(33554432 / file.meta.layout.stride)
     info["recordLimitBytes"] = ToJson::to_json(limit * file.meta.layout.stride)
-    let mut scanned = 0
-    let mut bounds : @pcd.SpatialBounds? = None
+    let mut directory = @pcd.index_directory(file)
     let mut builder : @pcd.LodBuilder? = None
     let mut tree : @pcd.LodTree? = None
     let scan = (first, bytes) => {
       try {
-        guard first == scanned else {
-          raise @pcd.Invalid("LOD 扫描块顺序错误")
-        }
-        let block = lod_block(file, first, bytes)
-        if block.xyz_bounds() is Some(next) {
-          bounds = Some(
-            match bounds {
-              Some(previous) => previous.union(next)
-              None => next
-            },
-          )
-        }
-        scanned += block.points
+        directory.add(lod_block(file, first, bytes))
         ""
       } catch {
         @pcd.Invalid(s) | @pcd.Limit(s) | @pcd.Unsupported(s) => s
@@ -56,7 +70,7 @@ pub fn lod_session(prefix : Bytes, size : Double) -> Preview {
     }
     let begin = () => {
       try {
-        guard scanned == file.meta.points && bounds is Some(box) else {
+        guard directory.bounds() is Some(box) else {
           raise @pcd.Invalid(
             "LOD 未完成全文件扫描，或没有有限 XYZ",
           )
@@ -86,14 +100,10 @@ pub fn lod_session(prefix : Bytes, size : Double) -> Preview {
         let result = index.finish(file.meta.points)
         tree = Some(result)
         builder = None
-        let schema : Json = {
-          "samples": ToJson::to_json(result.samples),
-          "depth": ToJson::to_json(result.depth),
-          "recordBytes": ToJson::to_json(
-            result.samples * file.meta.layout.stride,
-          ),
-        }
-        output(schema.stringify(), b"")
+        output(
+          lod_stats(result, file.meta.layout.stride, directory.block_count()),
+          b"",
+        )
       } catch {
         @pcd.Invalid(s) | @pcd.Limit(s) | @pcd.Unsupported(s) => edit_error(s)
       }
@@ -115,6 +125,54 @@ pub fn lod_session(prefix : Bytes, size : Double) -> Preview {
         @pcd.Invalid(s) | @pcd.Limit(s) | @pcd.Unsupported(s) => edit_error(s)
       }
     }
+    let save : (Bytes, Bytes, Bytes, Double, Bytes) -> Preview = (
+      header,
+      quick,
+      full,
+      modified,
+      extra,
+    ) => {
+      try {
+        guard tree is Some(value) else {
+          raise @pcd.Invalid("LOD 尚未完成索引")
+        }
+        let bytes = @pcd.encode_spatial_index(
+          file,
+          directory,
+          value,
+          header[:],
+          quick[:],
+          full[:],
+          modified.to_int64(),
+          extra[:],
+        )
+        output("{}", bytes)
+      } catch {
+        @pcd.Invalid(s) | @pcd.Limit(s) | @pcd.Unsupported(s) => edit_error(s)
+      }
+    }
+    let load : (Bytes, Bytes) -> Preview = (header, bytes) => {
+      try {
+        let restored = @pcd.decode_spatial_index(file, header[:], bytes[:])
+        directory = restored.directory
+        tree = Some(restored.tree)
+        lod_loaded(
+          lod_stats(
+            restored.tree,
+            file.meta.layout.stride,
+            directory.block_count(),
+          ),
+          restored.quick,
+          restored.full,
+          restored.modified.to_double(),
+          restored.extra.data(),
+          restored.extra.start_offset(),
+          restored.extra.length(),
+        )
+      } catch {
+        @pcd.Invalid(s) | @pcd.Limit(s) | @pcd.Unsupported(s) => edit_error(s)
+      }
+    }
     lod_session_output(
       Json::object(info).stringify(),
       scan,
@@ -122,6 +180,8 @@ pub fn lod_session(prefix : Bytes, size : Double) -> Preview {
       add,
       finish,
       view,
+      save,
+      load,
     )
   } catch {
     @pcd.Invalid(s) | @pcd.Limit(s) | @pcd.Unsupported(s) => edit_error(s)

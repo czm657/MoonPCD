@@ -525,6 +525,9 @@ def check_compressed_input():
         dest = folder / "decoded.pcd"
         run("convert", source, dest, "--to", "binary")
         assert dest.read_bytes().split(b"DATA binary\n", 1)[1] == packed
+        duplicate = folder / "second.pcd"
+        run("convert", dest, duplicate, "--to", "binary")
+        assert duplicate.read_bytes() == dest.read_bytes()
         bad = folder / "corrupt.pcd"
         skipped = folder / "must-not-exist.pcd"
         for body, message in (

@@ -244,7 +244,7 @@ function lodWindowHints(info, layout, reader) {
     next = copyWitnesses(bytes, first, end, next);
     if (next === count && boxes) finish();
   }
-  return { coords, perWindow, record, witnesses, boxes, group };
+  return { coords, perWindow, record, witnesses, boxes, group, finish: boxes && finish };
 }
 
 function lodRefineScreen(camera, info, result, reader) {
@@ -1498,6 +1498,7 @@ function runLodWorker(decoder, getters) {
   // entire backing allocation once, even when only a subrange is visible.
   let current = null, previous = null, resident = null, returnRows = null;
   let saved = null, paused = false, generation = 0, discardThrough = 0;
+  let durable = null;
   let protectedRead = null;
   function forget() { current = previous = resident = returnRows = protectedRead = null; }
   function availableBytes() {
@@ -1652,7 +1653,84 @@ function runLodWorker(decoder, getters) {
     return { settings, pose };
   }
 
-  async function build(file) {
+  const indexSizeLimit = 64 * 1024 ** 2 + 32;
+  const auxTag = [77, 65, 85, 1]; // MAU, viewer auxiliary format 1
+  const canPersist = () => globalThis.crypto?.subtle &&
+    new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  const digest = async bytes => new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+
+  // A deterministic 3-window proof accompanies the ordered block digest.
+  // Build both from the first pass without extra source reads.
+  function indexProof(info, capacity, header) {
+    const size = info.points * info.stride;
+    const width = Math.min(65536, size);
+    const positions = [...new Set([0, Math.floor((size - width) / 2), size - width])];
+    const windows = new Uint8Array(width * positions.length);
+    const blocks = new Uint8Array(32 * (1 + Math.ceil(info.points / capacity)));
+    return {
+      async addHeader() { blocks.set(await digest(header)); },
+      async add(first, bytes) {
+        blocks.set(await digest(bytes), 32 * (1 + first / capacity));
+        const offset = first * info.stride;
+        for (const [i, pos] of positions.entries()) {
+          const lo = Math.max(pos, offset), hi = Math.min(pos + width, offset + bytes.length);
+          if (lo < hi) windows.set(bytes.subarray(lo - offset, hi - offset), i * width + lo - pos);
+        }
+      },
+      async sample(readSource) {
+        for (const [i, pos] of positions.entries()) {
+          windows.set(await readSource(info.dataOffset + pos, width), i * width);
+        }
+        return digest(windows);
+      },
+      quick: () => digest(windows),
+      full: () => digest(blocks)
+    };
+  }
+
+  // Only the optional viewer refinement inputs are stored here. Their sizes
+  // come from the verified PCD layout and the current refinement policy.
+  function indexAuxiliary() {
+    const arrays = [source, dispersed?.bytes, hints?.coords, hints?.witnesses].filter(Boolean);
+    const size = auxTag.length + arrays.reduce((total, array) => total + array.byteLength, 0);
+    const raw = array => new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+    return {
+      size,
+      save() {
+        const extra = new Uint8Array(size);
+        extra.set(auxTag);
+        let pos = auxTag.length;
+        for (const array of arrays) { extra.set(raw(array), pos); pos += array.byteLength; }
+        return extra;
+      },
+      load(extra) {
+        if (extra.byteLength !== size || !same(extra.subarray(0, auxTag.length), auxTag)) {
+          throw new Error('索引的查看器数据长度或版本不受支持。');
+        }
+        let pos = auxTag.length;
+        for (const array of arrays) {
+          raw(array).set(extra.subarray(pos, pos + array.byteLength));
+          pos += array.byteLength;
+        }
+        for (const array of [hints?.coords, hints?.witnesses].filter(Boolean)) {
+          if (array.some(value => value === Infinity || value === -Infinity)) {
+            throw new Error('索引包含非法的视图提示坐标。');
+          }
+        }
+        hints?.finish?.();
+      }
+    };
+  }
+
+  async function saveIndex() {
+    if (!index || !durable) throw new Error('请先为 binary PCD 建立索引。');
+    const { header, quick, full, modified } = durable;
+    const body = checked(index.save(header, quick, full, modified, indexAuxiliary().save())).bytes;
+    const footer = await digest(body);
+    self.postMessage({ kind: 'indexSaved', blob: new Blob([body, footer]) });
+  }
+
+  async function build(file, persisted, fullVerify, userFile) {
     const start = performance.now();
     const prefixOf = f => read(f, 0, Math.min(65536, f.size));
     let prefix = await prefixOf(file);
@@ -1664,6 +1742,7 @@ function runLodWorker(decoder, getters) {
     if (packedType) meta[packedType.byte] = 85; // TYPE U
     let session = decoder.lod_session(meta, file.size);
     if (session.info.error?.includes('require DATA binary')) {
+      if (persisted) throw new Error('持久索引需要原始 DATA binary PCD。');
       const cap = 128 * 1024 ** 2;
       if (file.size > cap) throw new Error('非 binary 输入超过 128 MiB。');
       checked(decoder.edit_size(prefix));
@@ -1690,94 +1769,149 @@ function runLodWorker(decoder, getters) {
       hints = lodWindowHints(session.info, layout, reader);
       dispersed = lodDispersedRows(session.info);
     }
-    // Blob reads can require several event-loop turns on the receiving
-    // thread. Keep just the existing one-block lookahead, on a dedicated
-    // reader while this worker validates and indexes the preceding block.
-    function startReader() {
-      if (!disk || points <= 4 * capacity || navigator.hardwareConcurrency < 2 ||
-          typeof Worker === 'undefined' || typeof File === 'undefined' || !(disk instanceof File)) return;
-      function receive() {
-        self.onmessage = async ({ data }) => {
-          try {
-            const buffer = await data.arrayBuffer();
-            self.postMessage(buffer, [buffer]);
-          } catch (e) { self.postMessage({ error: String(e?.message || e) }); }
+    const header = prefix.slice(0, dataOffset);
+    const supportsIndex = userFile && sourceBinary && canPersist() && typeof file.lastModified === 'number' &&
+      typeof session.save === 'function';
+    let proof = supportsIndex ? indexProof(session.info, capacity, header) : null;
+    let stats, indexReadBytes = 0;
+    if (persisted) {
+      if (!supportsIndex) throw new Error('当前浏览器或源文件无法核验持久索引。');
+      if (persisted.size <= 32 || persisted.size > indexSizeLimit) {
+        throw new Error('索引文件长度超出有效范围。');
+      }
+      const bytes = await read(persisted, 0, persisted.size);
+      indexReadBytes = bytes.length;
+      const body = bytes.subarray(0, bytes.length - 32);
+      if (!same(await digest(body), bytes.subarray(body.length))) {
+        throw new Error('索引校验和不符，文件可能损坏或截断。');
+      }
+      const { info, quick, full, modified, extra } = checked(session.load(header, body));
+      const readSource = async (offset, length) => {
+        const bytes = await read(file, offset, length);
+        readBytes += bytes.length;
+        return bytes;
+      };
+      if (fullVerify) {
+        await proof.addHeader();
+        let reportAt = 0;
+        for (let first = 0; first < points; first += capacity) {
+          const count = Math.min(capacity, points - first);
+          const bytes = await readSource(dataOffset + first * stride, count * stride);
+          await proof.add(first, bytes);
+          if (performance.now() >= reportAt) {
+            self.postMessage({ kind: 'indexVerify', done: first + count, points, readBytes });
+            reportAt = performance.now() + 150;
+          }
+        }
+        if (!same(await proof.full(), full)) throw new Error('源文件完整内容与索引不符。');
+      } else {
+        if (file.lastModified !== modified) throw new Error('源文件修改时间不符，可改用完整核验。');
+        if (!same(await proof.sample(readSource), quick)) throw new Error('源文件抽样内容与索引不符。');
+      }
+      indexAuxiliary().load(extra);
+      durable = { header, quick, full, modified: file.lastModified };
+      stats = info;
+    } else {
+      if (proof) {
+        try { await proof.addHeader(); }
+        catch { proof = null; }
+      }
+      // Blob reads can require several event-loop turns on the receiving
+      // thread. Keep just the existing one-block lookahead, on a dedicated
+      // reader while this worker validates and indexes the preceding block.
+      function startReader() {
+        if (!disk || points <= 4 * capacity || navigator.hardwareConcurrency < 2 ||
+            typeof Worker === 'undefined' || typeof File === 'undefined' || !(disk instanceof File)) return;
+        function receive() {
+          self.onmessage = async ({ data }) => {
+            try {
+              const buffer = await data.arrayBuffer();
+              self.postMessage(buffer, [buffer]);
+            } catch (e) { self.postMessage({ error: String(e?.message || e) }); }
+          };
+          self.onmessageerror = () => self.postMessage({ error: '索引读取请求失败。' });
+          self.postMessage(null);
+        }
+        let url, worker, pending, ready = false;
+        try {
+          url = URL.createObjectURL(new Blob(['(' + receive + ')()'], { type: 'text/javascript' }));
+          worker = new Worker(url);
+        } catch { return; }
+        finally { if (url) URL.revokeObjectURL(url); }
+        function stop(event) {
+          event?.preventDefault();
+          ready = false;
+          pending?.reject(new Error('索引读取线程出错，请重新打开点云。'));
+          pending = null;
+          worker.onmessage = null;
+          worker.terminate();
+        }
+        worker.onerror = worker.onmessageerror = stop;
+        worker.onmessage = ({ data }) => {
+          if (data === null) { ready = true; return; }
+          const task = pending;
+          pending = null;
+          if (data instanceof ArrayBuffer) task.resolve(new Uint8Array(data));
+          else task.reject(new Error(data?.error || '索引读取失败。'));
         };
-        self.onmessageerror = () => self.postMessage({ error: '索引读取请求失败。' });
-        self.postMessage(null);
+        return {
+          read(offset, length) {
+            if (!ready) return read(file, offset, length);
+            return new Promise((resolve, reject) => {
+              pending = { resolve, reject };
+              worker.postMessage(file.slice(offset, offset + length));
+            });
+          },
+          stop
+        };
       }
-      let url, worker, pending, ready = false;
+      const pipeline = startReader();
+      const probes = disk && probeBounds(session.info);
+      async function pass(step, kind) {
+        let reportAt = 0;
+        // Revalidate the cached rows during indexing without rereading the file.
+        const fromCache = source && kind === 'index';
+        const block = first => {
+          const offset = dataOffset + first * stride;
+          const length = Math.min(capacity, points - first) * stride;
+          return pipeline ? pipeline.read(offset, length) : read(file, offset, length);
+        };
+        let next = fromCache ? null : block(0);
+        for (let first = 0; first < points; first += capacity) {
+          const count = Math.min(capacity, points - first);
+          const bytes = fromCache ? source.subarray(first * stride, (first + count) * stride) : await next;
+          if (bytes.length !== count * stride) throw new Error('细节索引遇到短读，请重新打开点云。');
+          if (!fromCache && first + count < points) {
+            // Keep one I/O request in flight while checking the current block.
+            next = block(first + count);
+            next.catch(() => {}); // The next iteration observes its error.
+          }
+          const hashing = proof && kind === 'bounds' ? proof.add(first, bytes).catch(() => { proof = null; }) : null;
+          checkStatus(step(first, bytes));
+          if (source && kind === 'bounds') source.set(bytes, first * stride);
+          if (hints && kind === 'index') hints.record(first, bytes);
+          if (probes && kind === 'index') probes(first, bytes);
+          if (dispersed && kind === 'index') dispersed.record(first, bytes);
+          if (sourceBinary && !fromCache) readBytes += bytes.length;
+          if (first + count === points || performance.now() >= reportAt) {
+            self.postMessage({ kind, done: first + count, points, readBytes });
+            reportAt = performance.now() + 150;
+          }
+          if (hashing) await hashing;
+        }
+      }
       try {
-        url = URL.createObjectURL(new Blob(['(' + receive + ')()'], { type: 'text/javascript' }));
-        worker = new Worker(url);
-      } catch { return; }
-      finally { if (url) URL.revokeObjectURL(url); }
-      function stop(event) {
-        event?.preventDefault();
-        ready = false;
-        pending?.reject(new Error('索引读取线程出错，请重新打开点云。'));
-        pending = null;
-        worker.onmessage = null;
-        worker.terminate();
-      }
-      worker.onerror = worker.onmessageerror = stop;
-      worker.onmessage = ({ data }) => {
-        if (data === null) { ready = true; return; }
-        const task = pending;
-        pending = null;
-        if (data instanceof ArrayBuffer) task.resolve(new Uint8Array(data));
-        else task.reject(new Error(data?.error || '索引读取失败。'));
-      };
-      return {
-        read(offset, length) {
-          if (!ready) return read(file, offset, length);
-          return new Promise((resolve, reject) => {
-            pending = { resolve, reject };
-            worker.postMessage(file.slice(offset, offset + length));
-          });
-        },
-        stop
-      };
-    }
-    const pipeline = startReader();
-    const probes = disk && probeBounds(session.info);
-    async function pass(step, kind) {
-      let reportAt = 0;
-      // Revalidate the cached rows during indexing without rereading the file.
-      const fromCache = source && kind === 'index';
-      const block = first => {
-        const offset = dataOffset + first * stride;
-        const length = Math.min(capacity, points - first) * stride;
-        return pipeline ? pipeline.read(offset, length) : read(file, offset, length);
-      };
-      let next = fromCache ? null : block(0);
-      for (let first = 0; first < points; first += capacity) {
-        const count = Math.min(capacity, points - first);
-        const bytes = fromCache ? source.subarray(first * stride, (first + count) * stride) : await next;
-        if (bytes.length !== count * stride) throw new Error('细节索引遇到短读，请重新打开点云。');
-        if (!fromCache && first + count < points) {
-          // Keep one I/O request in flight while checking the current block.
-          next = block(first + count);
-          next.catch(() => {}); // The next iteration observes its error.
-        }
-        checkStatus(step(first, bytes));
-        if (source && kind === 'bounds') source.set(bytes, first * stride);
-        if (hints && kind === 'index') hints.record(first, bytes);
-        if (probes && kind === 'index') probes(first, bytes);
-        if (dispersed && kind === 'index') dispersed.record(first, bytes);
-        if (sourceBinary && !fromCache) readBytes += bytes.length;
-        if (first + count === points || performance.now() >= reportAt) {
-          self.postMessage({ kind, done: first + count, points, readBytes });
-          reportAt = performance.now() + 150;
-        }
+        await pass(session.scan, 'bounds');
+        checkStatus(session.begin());
+        await pass(session.add, 'index');
+      } finally { pipeline?.stop(); }
+      stats = checked(session.finish()).info;
+      if (proof) {
+        try {
+          durable = { header, quick: await proof.quick(), full: await proof.full(), modified: file.lastModified };
+        } catch { /* The live index is still usable. */ }
       }
     }
-    try {
-      await pass(session.scan, 'bounds');
-      checkStatus(session.begin());
-      await pass(session.add, 'index');
-    } finally { pipeline?.stop(); }
-    const stats = checked(session.finish()).info;
     dispersed?.finish(reader);
     index = session;
     // One finished disk-backed tree only. Count storage by the configured
@@ -1788,9 +1922,11 @@ function runLodWorker(decoder, getters) {
     const tone = disk && dispersed && reader.xyz && lodSampleOffsets(session.info, true);
     const ready = { kind: 'ready', ...stats, reusable, cacheBytes: source?.byteLength ?? 0,
       canSample: Boolean(tone), canTone: Boolean(tone),
-      dispersedBytes: dispersed?.bytes.byteLength ?? 0, diskRefine: Boolean(disk) };
-    if (reusable) saved = { ready, header: prefix.slice(0, dataOffset) };
-    self.postMessage({ ...ready, readBytes, ms: Math.round(performance.now() - start) });
+      dispersedBytes: dispersed?.bytes.byteLength ?? 0, diskRefine: Boolean(disk),
+      persistable: Boolean(durable), persisted: Boolean(persisted), fullVerify: Boolean(fullVerify),
+      indexReadBytes, auxBytes: durable ? indexAuxiliary().size : 0 };
+    if (reusable) saved = { ready, header };
+    self.postMessage({ ...ready, reused: Boolean(persisted), readBytes, ms: Math.round(performance.now() - start) });
   }
 
   async function resume(ticket) {
@@ -1813,7 +1949,7 @@ function runLodWorker(decoder, getters) {
     }
     if (ticket !== generation) return;
     paused = false;
-    self.postMessage({ ...ready, reused: true, readBytes: header.length + 3 * stride,
+    self.postMessage({ ...ready, reused: true, indexReadBytes: 0, readBytes: header.length + 3 * stride,
       ms: Math.round(performance.now() - start) });
   }
   // During the wheel quiet period the tree and resident rows can already
@@ -1970,9 +2106,13 @@ function runLodWorker(decoder, getters) {
         forget();
         prepared = null;
         index = disk = source = layout = hints = dispersed = null;
+        durable = null;
         cancelled = -1;
         cacheFault = false;
-        await build(data.file);
+        await build(data.file, data.persisted, data.fullVerify, data.userFile);
+      } else if (data.saveIndex) {
+        try { await saveIndex(); }
+        catch (error) { self.postMessage({ kind: 'indexSaveError', error: error.message }); }
       } else if (data.forecast && dispersed) {
         // Forecast the next orientation using only the dispersed cache.
         // Never substitute a prediction for the exact released camera.
@@ -2226,7 +2366,17 @@ function createLodViewer(onStop) {
   const refine = byId('lod-refine');
   const label = byId('lod-label');
   const status = byId('lod-status');
+  const loadIndex = byId('lod-load-index');
+  const saveIndex = byId('lod-save-index');
+  const indexStatus = byId('lod-index-status');
+  const indexDialog = byId('lod-index-dialog');
+  const indexFile = byId('lod-index-file');
   let state = null, timer = 0, revision = 0, cachePreferred = true;
+
+  function describeIndex(text) {
+    indexStatus.textContent = text;
+    indexStatus.hidden = !text;
+  }
 
   function describe(text) {
     if (status.textContent !== text) status.textContent = text;
@@ -2295,7 +2445,7 @@ function createLodViewer(onStop) {
   // Only a user toggle of a settled view may retain the completed index.
   function stop(restore = true, pause = false) {
     discard();
-    const keep = pause && state?.ready?.reusable && state.source === viewerSource() &&
+    const keep = pause && state?.ready?.reusable && !state.saving && state.source === viewerSource() &&
       !document.hidden && !state.predicting && !state.pending && !locked() && currentView();
     clearTimeout(timer);
     timer = 0;
@@ -2306,6 +2456,11 @@ function createLodViewer(onStop) {
     clearLodMesh();
     const old = state;
     state = null;
+    if (indexDialog.open) indexDialog.close();
+    saveIndex.hidden = true;
+    loadIndex.disabled = false;
+    if (old?.importing && !old.ready) describeIndex('索引导入已取消。');
+    else if (old?.saving) describeIndex('索引保存已取消。');
     control.checked = false;
     sampleControl.checked = false;
     byId('lod-refine-label').hidden = true;
@@ -2333,12 +2488,16 @@ function createLodViewer(onStop) {
       '每条已读实测记录最多一个物理像素。只可查阅。回访时恢复正常补载，每次最多 ' +
       (scene.info.stride === 15 ? 15 : 16) + ' MiB。';
     label.hidden = scene.info.compared !== undefined || !scene.normal || !scene.points.length;
+    loadIndex.hidden = label.hidden || !(viewerSource() instanceof File);
+    describeIndex('');
     refine.checked = cachePreferred;
   }
 
   function fail(message) {
+    const importing = state?.importing;
     stop();
     status.textContent = '细节索引未应用 · ' + message;
+    if (importing) describeIndex('索引导入失败 · ' + message + ' 可勾选「随视图加载空间细节」重建。');
   }
 
   function camera() {
@@ -2543,7 +2702,7 @@ function createLodViewer(onStop) {
     }
   }
 
-  function start() {
+  function start(persisted = null, fullVerify = false) {
     if (state) return;
     if (label.hidden || editor.inputBusy() || !scene) { control.checked = false; return; }
     const source = viewerSource();
@@ -2554,7 +2713,8 @@ function createLodViewer(onStop) {
     }
     selected.clear();
     showSelection();
-    const reuse = take(source);
+    if (persisted) discard();
+    const reuse = persisted ? null : take(source);
     const script = reuse ? null : `const exports = {};
       ${byId('decoder').textContent}
       ${cameraProjection}
@@ -2584,9 +2744,13 @@ function createLodViewer(onStop) {
     try {
       const worker = reuse || new Worker(url);
       const { info, data, points, summary } = scene;
-      const current = { worker, source, scene, base: { info, data, points, summary }, ready: null, key: null };
+      const current = { worker, source, scene, base: { info, data, points, summary },
+        ready: null, key: null, importing: Boolean(persisted) };
       state = current;
-      status.textContent = reuse ? '正在核对原文件…' : '扫描文件范围…';
+      loadIndex.disabled = true;
+      saveIndex.hidden = true;
+      describeIndex(persisted ? '正在导入索引并核对源文件…' : '');
+      status.textContent = persisted || reuse ? '正在核对原文件…' : '扫描文件范围…';
       worker.onmessage = ({ data }) => {
         if (state !== current || scene !== current.scene) return;
         if (data.kind === 'samples') {
@@ -2603,8 +2767,23 @@ function createLodViewer(onStop) {
           return;
         }
         if (data.kind === 'error') { fail(data.error); return; }
+        if (data.kind === 'indexSaved' || data.kind === 'indexSaveError') {
+          current.saving = saveIndex.disabled = false;
+          if (data.kind === 'indexSaveError') { describeIndex('保存索引失败 · ' + data.error); return; }
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(data.blob);
+          link.download = source.name + '.mpcidx';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+          describeIndex('已生成索引下载 · ' + byteAmount(data.blob.size));
+          return;
+        }
         if (data.kind === 'ready') {
           current.ready = data;
+          loadIndex.disabled = false;
+          saveIndex.hidden = !data.persistable || !(source instanceof File);
+          saveIndex.disabled = false;
+          if (current.importing) describeIndex('已导入索引 · ' + (data.fullVerify ? '完整核验' : '快速核验'));
           if (!data.cacheBytes) refine.checked = false;
           status.textContent = data.reused ? '已复用索引，正在选取视图细节…' : '已建立索引，正在选取视图细节…';
           consider(true);
@@ -2626,13 +2805,17 @@ function createLodViewer(onStop) {
           present(data);
           consider();
         }
-        else status.textContent = (data.kind === 'bounds' ? '扫描文件范围' : '建立空间索引') +
-          ' · ' + Math.floor(data.done / data.points * 100) + '% · 已读 ' + byteAmount(data.readBytes);
+        else {
+          const phase = data.kind === 'indexVerify' ? '核验源文件' :
+            data.kind === 'bounds' ? '扫描文件范围' : '建立空间索引';
+          status.textContent = phase + ' · ' + Math.floor(data.done / data.points * 100) +
+            '% · 已读 ' + byteAmount(data.readBytes);
+        }
       };
       worker.onerror = worker.onmessageerror = () => { if (state === current) fail('后台任务失败。'); };
       if (reuse) return worker.postMessage({ resume: true });
       const file = source instanceof File ? source : new File([embedded(source)], 'sample.pcd');
-      worker.postMessage({ file });
+      worker.postMessage({ file, persisted, fullVerify, userFile: source instanceof File });
     } catch (e) {
       fail(e.message);
     } finally {
@@ -2641,6 +2824,29 @@ function createLodViewer(onStop) {
   }
   const pause = () => stop(true, true);
   control.onchange = () => control.checked ? start() : pause();
+  loadIndex.onclick = () => {
+    if (editor.inputBusy()) return;
+    indexFile.value = '';
+    byId('lod-index-full').checked = false;
+    indexDialog.showModal();
+  };
+  byId('lod-index-cancel').onclick = () => indexDialog.close();
+  byId('lod-index-form').onsubmit = event => {
+    event.preventDefault();
+    const persisted = indexFile.files[0];
+    if (!persisted || editor.inputBusy()) return;
+    const fullVerify = byId('lod-index-full').checked;
+    indexDialog.close();
+    stop();
+    control.checked = true;
+    start(persisted, fullVerify);
+  };
+  saveIndex.onclick = () => {
+    if (!state?.ready?.persistable || state.saving) return;
+    state.saving = saveIndex.disabled = true;
+    describeIndex('正在生成索引文件…');
+    state.worker.postMessage({ saveIndex: true });
+  };
   refine.onchange = () => {
     // A selection can keep the current view locked past this toggle.
     if (!refine.checked && state?.ready?.diskRefine) {

@@ -54,6 +54,24 @@ async test "four schemas by three input modes by three output modes" {
 }
 
 ///|
+test "binary header and borrowed records match complete encoding" {
+  let meta = metadata(layout([("v", F32, 2)]), 1, 2, viewpoint=[
+    1, -2, 0.5, 1, 0, 0, 0,
+  ])
+  let cloud = from_rows(meta, [
+    [Single(-0.0F), Single(Float::reinterpret_from_int(0x7fc00043))],
+    [Single(1.0F), Single(0.5F)],
+  ])
+  let header = cloud.binary_header()
+  let full = encode(cloud, Binary)
+  assert_eq(full[:header.length()], header[:])
+  assert_eq(full[header.length():], cloud.records())
+  let restored = parse_header(header)
+  assert_eq((restored.meta.width, restored.meta.height), (1, 2))
+  assert_eq(restored.meta.viewpoint().to_owned(), meta.viewpoint().to_owned())
+}
+
+///|
 test "signed zeros, adjacent doubles, tiny numbers and NaN survive text" {
   let meta = metadata(layout([("v", F32, 1), ("t", F64, 1)]), 4, 1)
   let rows : Array[Array[Value]] = [

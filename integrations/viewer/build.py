@@ -172,6 +172,7 @@ def main():
         'INFER': (web / 'infer.js').read_text(encoding='utf-8'),
         'EDITOR': (web / 'editor.js').read_text(encoding='utf-8'),
         'SPATIAL': (web / 'spatial.js').read_text(encoding='utf-8'),
+        'GEOMETRY': (web / 'geometry.js').read_text(encoding='utf-8'),
         'APP': (web / 'viewer.js').read_text(encoding='utf-8'),
         'SPARK': spark_script,
         'SAMPLE': sample_data,

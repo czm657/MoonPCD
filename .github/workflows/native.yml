@@ -31,6 +31,7 @@ jobs:
           moon build --target native
           moon test --target native
           python3 tools/check_cli.py
+          python3 tools/check_geometry.py _build/native/debug/build/cmd/moonpcd/moonpcd.exe
       - name: Verify 1,000-frame batch workflow
         run: python3 tools/check_batch.py
       - name: Test the package from a clean downstream module

@@ -414,11 +414,7 @@ fn lod_node(
 ) -> LodNode {
   let (_, first) = rows[start]
   if end - start == 1 {
-    return {
-      bounds: { min: first.position, max: first.position, },
-      first,
-      children: [],
-    }
+    return lod_leaf(first)
   }
   let shift = (depth - 1) * 3
   let (lo, _) = rows[start]
@@ -441,6 +437,20 @@ fn lod_node(
     children.push(lod_node(rows, from, to, depth - 1))
     from = to
   }
+  lod_branch(children)
+}
+
+///|
+fn lod_leaf(first : LodSample) -> LodNode {
+  {
+    bounds: { min: first.position, max: first.position, },
+    first,
+    children: [],
+  }
+}
+
+///|
+fn lod_branch(children : Array[LodNode]) -> LodNode {
   let mut bounds = children[0].bounds
   let mut first = children[0].first
   for child in children {
@@ -459,7 +469,8 @@ pub struct LodTree {
   samples : Int32
   depth : Int32
   priv root : LodNode
-  priv stride : Int32
+  priv layout : Layout
+  priv points : Int32
 }
 
 ///|
@@ -483,7 +494,8 @@ pub fn LodBuilder::finish(
     samples: rows.length(),
     depth: self.depth,
     root: lod_node(rows, 0, rows.length(), self.depth),
-    stride: self.layout.stride,
+    layout: self.layout,
+    points,
   }
 }
 
@@ -525,7 +537,8 @@ pub fn LodTree::view(
   limit : Int32,
   score : (SpatialBounds) -> Double,
 ) -> LodView raise PcdError {
-  guard limit >= 1 && limit <= 262144 && limit <= 8388608 / self.stride else {
+  let stride = self.layout.stride
+  guard limit >= 1 && limit <= 262144 && limit <= 8388608 / stride else {
     raise Limit("LOD: view budget must fit 262144 rows and 8 MiB of records")
   }
   let pending : @priority_queue.PriorityQueue[LodCandidate] = Default::default()
@@ -554,7 +567,7 @@ pub fn LodTree::view(
     rows.push(node.first)
   }
   rows.sort_by((a, b) => a.index.compare(b.index))
-  let buffer = @buffer.Buffer(capacity=rows.length() * self.stride)
+  let buffer = @buffer.Buffer(capacity=rows.length() * stride)
   let indexes = []
   for row in rows {
     indexes.push(row.index)

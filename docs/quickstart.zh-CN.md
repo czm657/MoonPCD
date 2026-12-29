@@ -33,7 +33,9 @@ python3 tools/check_package.py
 解压后按 API 文档创建独立应用，在 Native 和 JS 后端运行三组测试。第一组核对读写和字段重排。
 [滤波示例](../README.mbt.md#point-filters)保留相邻的三个点并核对完整记录。
 [空间索引示例](../README.mbt.md#spatial-levels-of-detail)跨两个数据块取回原始索引 1、3，
-即界面里的第 2、4 点。脚本还测试命令行、质心与近邻应用，无需登录或发布。
+即界面里的第 2、4 点。脚本还测试命令行、质心、近邻和按 ID 验收转存的应用，
+并用已知差异验证跨库读写的校验程序。常规自检无需安装 PCL 或 Open3D。
+另见[三套原生工具的读写实测与复现命令](readwrite-comparison.zh-CN.md)。
 
 若解压目录位于另一个仓库忽略的 `_build/` 内，打包可能得到空 ZIP。
 已有可信的 `check_source.py` 完整源码快照时，可在仓库根目录运行以下命令。
@@ -46,6 +48,35 @@ python3 tools/check_package.py --source-zip path/to/source.zip \
 
 脚本在系统临时目录构建并验证。可选的 `--save-package` 在通过后保留库包，
 需指定已有目录中的新文件路径。命令不上传任何文件。
+
+## 导出后点序变了，属性还对吗
+
+`examples/record_audit` 是单独的 MoonBit 模块。它以两份文件共有的唯一 ID 为依据，
+先恢复记录的对应关系，再按字段名比较。只改变点序和列序时会报告移动点数。
+如果点在图像中的行列位置也有意义，应继续用普通 `moonpcd diff` 检查原始顺序。
+
+在完整源码或库包根目录执行。`--demo` 会创建一个新目录，重复运行请换目录名。
+
+```sh
+moon -C examples/record_audit build . --target native --release
+python3 tools/check_record_audit.py
+demo=_build/audit-demo
+python3 tools/check_record_audit.py --demo "$demo"
+app=examples/record_audit/_build/native/release/build/example/record_audit/record_audit.exe
+"$app" id "$demo/source.pcd" "$demo/reordered.pcd"
+"$app" id "$demo/source.pcd" "$demo/damaged.pcd"
+```
+
+第一份结果应有 `moved=4`、`differences=0`，退出码 0。第二份故意损坏了 ID
+`4294967295` 的两个属性，退出码 4。它从第 2 点移到了第 4 点，双精度 `time` 变化了一个
+最小浮点间隔，`feature[1]` 从 4 变成 9。输出为 JSON，点号从 1 开始，分量下标从 0 开始。
+`differences` 统计全部差异，`details` 最多显示 20 条。宽高、视点、字段类型和分量数也会核对。
+若 `points_compared=false`，字段声明不兼容，尚未比较逐点值。
+
+ID 字段必须在每份文件内唯一、两边类型相同，且每点只有一个 U8、U16 或 U32 值。
+缺失、重复、陌生 ID 或点数不同都会拒绝匹配，退出码 2。参数和文件访问错误返回 1。
+数值比较区分正负零，同类型的两个 NaN 视为相等。应用整文件读取，每份上限 100 万点、
+128 MiB 文件和 64 MiB 解码后记录，额外空间随点数增长。没有稳定 ID 时不要用坐标猜测点的对应关系。
 
 ## 雷达点云处理
 
@@ -67,6 +98,10 @@ source=testdata/mixed_binary.pcd
 `stats` 可以看到坐标范围、有限值数量和 NaN 数量。`diff` 核对转存前后的尺寸、
 视点、字段声明和逐点值，退出码 0 表示相等，4 表示有差异。用 `--limit 0` 只打印
 总数。输出文件须使用新路径。
+
+`convert`、`select` 和 `crop` 输出普通 binary 时会依次写入文件头和已有点记录。
+库调用方也可依次写 `cloud.binary_header()` 与 `cloud.records()`，保留原宽高、视点和完整记录。
+需要单个字节数组时仍可使用 `encode(cloud, Binary)`。这项优化保留了整云解码与原有大小限制。
 
 ```sh
 "$pcd" diff testdata/mixed_binary.pcd testdata/changed.pcd --limit 1

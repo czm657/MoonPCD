@@ -10,7 +10,7 @@ if [[ -e "$1" || -L "$1" ]]; then
   exit 1
 fi
 
-version='1.0.0-rc2%2Bca74ebe6d'
+version='1.0.0-rc3%2B59b6157b9'
 base='https://cli.moonbitlang.com'
 if [[ $# == 2 ]]; then
   archives=$2
@@ -25,8 +25,8 @@ fi
 (
   cd "$archives"
   sha256sum --check --strict <<'SUMS'
-bfc70b6806cc3f4bee8a15ef5ead4b74f152982801168cee663de4cc77d2d4ca  moonbit-linux-x86_64.tar.gz
-34512ac4ba2847b4c372424dd068baf82a862a7c103bedac259f5b977cff8b64  core.tar.gz
+578dae6dfa7abb5d2a3e7c5072457daeacfeb0ae025623a987a576d43cc10e74  moonbit-linux-x86_64.tar.gz
+29b5deb23d0deee17dfac59f71a68e74df41d5c6fc3a94a8029a50404c88c5e8  core.tar.gz
 SUMS
 )
 

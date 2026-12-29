@@ -8,6 +8,10 @@ python3 integrations/viewer/build.py
 
 用浏览器打开生成的 `_build/moonpcd-viewer.html`。它是独立 HTML，可复制到另一台机器离线打开。初始场景包含 4,972 个合成道路回波。**设备近景**载入 17,637 点的合成泵组，包含圆筒、凸缘、细栏杆和彼此遮挡的部件。
 
+本机 binary PCD 可在空间细节就绪后保存 `.mpcidx` 配套文件。重新打开原件后，可导入索引直接恢复显示树和全点块目录。操作、快速与完整核验的区别，以及 MoonBit 查询接口见[持久空间索引](../../docs/persistent-index.zh-CN.md)。
+
+「几何比较」对已在同一坐标系的两份 PCD 做全点双向最近邻比较，显示距离着色、阈值候选和原始字段。可选配套索引和命令行用法见[已对齐点云的几何比较](../../docs/geometry-comparison.zh-CN.md)。
+
 ## 在空目录复现查看器与差异报告
 
 在 Git 工程根目录执行。需要 Python 3.10+、MoonBit Native 和 JS 工具链、C 编译器及 Node。命令读取本地工作树中的实际内容，生成完整源码 ZIP，打印 SHA-256，再解压到全新的 `src` 下构建。该 ZIP 包含集成工程。Mooncakes 库包的验证另用 `python3 tools/check_package.py`。

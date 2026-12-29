@@ -45,6 +45,14 @@ jobs:
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_report.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_spatial.cjs
           node integrations/viewer/check_pages.cjs
+      - name: Verify persistent indexes and geometry comparisons in Chrome
+        working-directory: _build/review/src
+        run: |
+          python3 integrations/viewer/build.py --output _build/contest-viewer.html
+          export NODE_PATH="$PWD/_build/browser/node_modules"
+          export CHROME_BIN="$(command -v google-chrome)"
+          LOD_VIEWER=_build/contest-viewer.html node integrations/viewer/check_persistent_index.cjs synthetic
+          GEOMETRY_VIEWER=_build/contest-viewer.html node integrations/viewer/check_geometry.cjs
       - name: Check Gaussian surface estimation without downloading the optional renderer
         working-directory: _build/review/src
         run: node integrations/viewer/spark/check_surface.mjs

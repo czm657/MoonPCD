@@ -24,7 +24,7 @@ def check_versions(source):
     manifest = (source / "moon.mod").read_text(encoding="utf-8")
     version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)[1]
     # Local moon.work resolution can hide a stale dependency declaration.
-    consumers = [source / "examples/neighbors/moon.mod"]
+    consumers = [source / "examples" / name / "moon.mod" for name in ("neighbors", "record_audit")]
     if (source / "integrations").is_dir():
         consumers.extend(source / "integrations" / name / "moon.mod"
                          for name in ("moonlas", "ros2", "viewer"))
@@ -41,6 +41,10 @@ def extract_candidate(archive, destination, source):
         "examples/neighbors/main.mbt", "examples/neighbors/moon.pkg", "examples/neighbors/README.md",
         "examples/neighbors/moon.mod", "examples/neighbors/moon.work",
         "tools/check_neighbors.py", "tools/check_neighbors_pcl.py", "tools/pcl_neighbors.cpp",
+        "examples/record_audit/main.mbt", "examples/record_audit/moon.mod",
+        "examples/record_audit/moon.pkg", "examples/record_audit/moon.work",
+        "tools/check_record_audit.py", "tools/check_readwrite.py", "tools/benchmark_readwrite.py",
+        "tools/open3d_bridge.cpp", "tools/pcl_bridge.cpp", "docs/readwrite-comparison.zh-CN.md",
         "binary_file.mbt", "spatial.mbt", "edit_points.mbt", "filter.mbt", "lod.mbt",
     }
     allowed_dir = {"cmd", "docs", "examples", "testdata", "tools"}
@@ -74,20 +78,20 @@ def extract_candidate(archive, destination, source):
         return (destination / PACKAGE_DOC).read_text(encoding="utf-8")
 
 
-def check_neighbors(root, core):
+def check_native_consumer(root, core, name):
     # Relocate only the consumer's own sources. The clean workspace supplies
     # its dependency from the ZIP, with no path back to the original checkout.
-    example = core / "examples/neighbors"
-    app = root / "neighbors"
+    example = core / "examples" / name
+    app = root / name
     app.mkdir()
-    for name in ("moon.mod", "moon.pkg", "main.mbt"):
-        shutil.copyfile(example / name, app / name)
-    (root / "moon.work").write_text('members = ["moonpcd", "neighbors"]\n')
+    for filename in ("moon.mod", "moon.pkg", "main.mbt"):
+        shutil.copyfile(example / filename, app / filename)
+    (root / "moon.work").write_text(f'members = ["moonpcd", "{name}"]\n')
     subprocess.run(["moon", "fmt", "--check", "."], cwd=app, check=True)
     subprocess.run(["moon", "build", ".", "--target", "native", "--release"],
                    cwd=app, check=True)
-    executable = root / "_build/native/release/build/example/neighbors/neighbors.exe"
-    subprocess.run([sys.executable, "tools/check_neighbors.py", "--app", executable],
+    executable = root / f"_build/native/release/build/example/{name}/{name}.exe"
+    subprocess.run([sys.executable, f"tools/check_{name}.py", "--app", executable],
                    cwd=core, check=True)
 
 
@@ -121,6 +125,7 @@ def verify(source):
         root = Path(tmp)
         core = root / "moonpcd"
         guide = extract_candidate(archive, core, source)
+        subprocess.run([sys.executable, "tools/check_readwrite.py"], cwd=core, check=True)
         app = write_consumer(root, guide, version)
         for target in ("native", "js"):
             subprocess.run(["moon", "test", ".", "--target", target], cwd=app, check=True)
@@ -131,9 +136,10 @@ def verify(source):
         ], cwd=core, text=True, stdout=subprocess.PIPE)
         if result.returncode != 4 or "point 2 ring: expected 7, actual 6" not in result.stdout:
             raise ValueError(f"Packaged diff example failed: {result.returncode}\n{result.stdout}")
-        check_neighbors(root, core)
+        for name in ("neighbors", "record_audit"):
+            check_native_consumer(root, core, name)
     print(f"Verified {archive.name} with clean Native/JS consumers including filters and LOD, "
-          "neighbors, CLI and centroid examples")
+          "neighbors, record audit, CLI and centroid examples")
     return archive
 
 

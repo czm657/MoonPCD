@@ -1,6 +1,6 @@
 ///|
 fn usage() -> String {
-  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd check-dir DIR [--jsonl]\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--by-name] [--limit N]\n       moonpcd diff-dir EXPECTED_DIR ACTUAL_DIR [--by-name] [--limit N] [--jsonl]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
+  "usage: moonpcd info FILE\n       moonpcd check FILE\n       moonpcd check-dir DIR [--jsonl]\n       moonpcd convert INPUT OUTPUT --to ascii|binary|binary_compressed\n       moonpcd diff EXPECTED ACTUAL [--by-name] [--limit N]\n       moonpcd diff-dir EXPECTED_DIR ACTUAL_DIR [--by-name] [--limit N] [--jsonl]\n       moonpcd geometry BEFORE AFTER --threshold D [--unit LABEL] [--details N | --all] [--before-index FILE] [--after-index FILE]\n       moonpcd select INPUT OUTPUT FIELD [FIELD ...]\n       moonpcd stats FILE [FIELD ...]\n       moonpcd crop INPUT OUTPUT --box XMIN YMIN ZMIN XMAX YMAX ZMAX"
 }
 
 ///|
@@ -88,18 +88,19 @@ async fn execute(args : Array[String]) -> Unit {
         }
       }
       let c = @pcd.decode(read_input(source))
-      let output = @pcd.encode(c, format)
-      save_new(dest, output)
+      save_new(dest, c, format)
       println("\{dest}: wrote \{c.meta.points} points (\{mode})")
     }
     [_, "diff", expected, actual, .. options] =>
       run_diff(expected, actual, options)
+    [_, "geometry", before, after, .. options] =>
+      run_geometry(before, after, options)
     [_, "diff-dir", expected, actual, .. options] =>
       run_diff_dir(expected, actual, options)
     [_, "select", source, dest, .. names] if !names.is_empty() => {
       let (cloud, mode) = read_cloud_with_encoding(source)
       let selected = cloud.select_fields(names)
-      save_new(dest, @pcd.encode(selected, mode)) catch {
+      save_new(dest, selected, mode) catch {
         err => exit_with_error(dest, err)
       }
       println(
@@ -120,7 +121,7 @@ async fn execute(args : Array[String]) -> Unit {
       )
       let (cloud, mode) = read_cloud_with_encoding(source)
       let cropped = cloud.crop_box(minimum, maximum)
-      save_new(dest, @pcd.encode(cropped, mode)) catch {
+      save_new(dest, cropped, mode) catch {
         err => exit_with_error(dest, err)
       }
       println(

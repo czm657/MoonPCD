@@ -174,6 +174,24 @@ dialog h2 { font-size: 18px; margin: 0; }
 dialog label { margin-top: 16px; }
 dialog input[type="file"] { width: 100%; }
 .dialog-actions { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+#geometry-dialog { width: min(1100px, calc(100vw - 36px)); max-height: calc(100vh - 34px); }
+.geometry-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.geometry-pair figure { min-width: 0; margin: 0; }
+.geometry-pair figcaption { margin: 6px 0; color: var(--muted); }
+.geometry-pair canvas { height: auto; aspect-ratio: 26 / 17; border: 1px solid #445158; cursor: crosshair; }
+.geometry-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; }
+.geometry-settings label { display: grid; gap: 4px; }
+#geometry-threshold, #geometry-unit { width: 9em; }
+.geometry-table, .geometry-records > div { overflow-x: auto; }
+.geometry-table table, .geometry-records table { border-collapse: collapse; width: 100%; }
+.geometry-table :is(td, th), .geometry-records :is(td, th) { padding: 5px 7px; text-align: left; border-bottom: 1px solid #445158; }
+.geometry-table td { white-space: nowrap; }
+.geometry-records td { overflow-wrap: anywhere; }
+.geometry-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-block: 7px; }
+.geometry-key i { background: #5ca991; width: .7em; height: .7em; border-radius: 50%; }
+.geometry-key i:nth-child(2) { background: #f07950; }
+.geometry-key i:nth-child(3) { background: #f4e5c6; }
+@media (max-width: 600px) { .geometry-pair { grid-template-columns: minmax(0, 1fr); } }
 #demo-diff { margin-right: auto; }
 #changes-scroll { max-height: 38vh; overflow: auto; margin-top: 10px; }
 #changes { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }

@@ -2586,6 +2586,7 @@ const lod = createLodViewer(() => {
 });
 const bookmarks = createViewBookmarks();
 const spatialReview = createSpatialReview();
+createGeometryReview();
 new ResizeObserver(() => {
   // Expanding schedules a frame before the observer fires. Don't queue
   // another identical provisional pass at the same CSS and device size.

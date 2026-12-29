@@ -18,6 +18,9 @@ WSL2. The library examples also run in a JavaScript consumer.
 
 [中文快速上手](docs/quickstart.zh-CN.md) · [Library API and install guide](README.mbt.md) · [CLI](#build-test-and-run-the-cli)
 
+- [大文件空间索引](docs/persistent-index.zh-CN.md)说明如何保存 `.mpcidx` 并在重新打开点云后复用。
+- [已对齐点云的几何比较](docs/geometry-comparison.zh-CN.md)演示如何比较点数、点序不同的两份点云，查看双向距离和原始点号。
+
 ## Start with a synthetic file
 
 With MoonBit installed, run these commands from the repository or an extracted
@@ -190,7 +193,7 @@ maximum coordinates respectively.
 
 ## Build, test and run the CLI
 
-Tested with MoonBit v1.0.0-rc2 on Linux. From the module root run
+The CI toolchain is pinned to MoonBit v1.0.0-rc3 on Linux. From the module root run
 
 ```sh
 moon check --target native

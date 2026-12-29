@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "czm657/moonpcd"
 
 import {
@@ -16,13 +16,27 @@ pub fn binary_stream(Header, block_bytes? : Int32) -> BinaryStream raise PcdErro
 
 pub fn decode(Bytes) -> Cloud raise PcdError
 
+pub fn decode_spatial_index(BinaryFile, BytesView, BytesView) -> SpatialIndex raise PcdError
+
 pub fn encode(Cloud, Encoding) -> Bytes raise PcdError
+
+pub fn encode_spatial_index(BinaryFile, IndexDirectory, LodTree, BytesView, BytesView, BytesView, Int64, BytesView) -> Bytes raise PcdError
 
 pub fn from_records(Metadata, BytesView) -> Cloud raise PcdError
 
 pub fn from_row_fn(Metadata, (Int32) -> Array[Value] raise PcdError) -> Cloud raise PcdError
 
 pub fn from_rows(Metadata, Array[Array[Value]]) -> Cloud raise PcdError
+
+pub let geometry_batch_rows : Int32
+
+pub fn geometry_query(BinaryBlock, IndexDirectory) -> GeometryQuery raise PcdError
+
+pub fn geometry_summary(Double) -> GeometrySummary raise PcdError
+
+pub fn geometry_target(BinaryBlock) -> GeometryTarget raise PcdError
+
+pub fn index_directory(BinaryFile) -> IndexDirectory raise PcdError
 
 pub fn layout(Array[(String, Scalar, Int32)]) -> Layout raise PcdError
 
@@ -54,6 +68,7 @@ pub struct BinaryBlock {
 }
 pub fn BinaryBlock::as_cloud(Self) -> Cloud raise PcdError
 pub fn BinaryBlock::get(Self, Int32, String, component? : Int32) -> Value raise PcdError
+pub fn BinaryBlock::point_indexes_in(Self, SpatialBounds) -> Array[Int32] raise PcdError
 pub fn BinaryBlock::range_matches(Self, String, Double, Double, component? : Int32) -> Bytes raise PcdError
 pub fn BinaryBlock::records(Self) -> BytesView
 pub fn BinaryBlock::xyz_bounds(Self) -> SpatialBounds? raise PcdError
@@ -108,6 +123,7 @@ pub struct Cloud {
   // private fields
 }
 pub fn Cloud::append_points(Self, Self) -> Self raise PcdError
+pub fn Cloud::binary_header(Self) -> Bytes raise PcdError
 pub fn Cloud::compare(Self, Self, max_details? : Int32, by_name? : Bool, visit_component? : (Int32, Field, Int32) -> Unit) -> Comparison
 pub fn Cloud::crop_box(Self, (Double, Double, Double), (Double, Double, Double)) -> Self raise PcdError
 pub fn Cloud::field_stats(Self, String) -> ArrayView[ComponentStats] raise PcdError
@@ -161,12 +177,53 @@ pub struct FieldStats {
   components : ArrayView[ComponentStats]
 }
 
+pub(all) struct GeometryMatch {
+  source_point : Int32
+  source_xyz : (Double, Double, Double)?
+  neighbor : Int32?
+  distance : Double?
+  valid : Bool
+  overflow : Bool
+  above : Bool
+}
+
+pub struct GeometryQuery {
+  // private fields
+}
+pub fn GeometryQuery::add(Self, GeometryTarget) -> Unit raise PcdError
+pub fn GeometryQuery::finish(Self, GeometrySummary, (GeometryMatch) -> Unit) -> Unit raise PcdError
+pub fn GeometryQuery::next(Self) -> BinaryRange? raise PcdError
+
+pub struct GeometrySummary {
+  threshold : Double
+  mut total : Int32
+  mut valid : Int32
+  mut absent : Int32
+  mut above : Int32
+  mut overflow : Int32
+  mut max_finite : Double?
+}
+
+pub struct GeometryTarget {
+  first_point : Int32
+  points : Int32
+  // private fields
+}
+
 #derive(@debug.Debug)
 pub struct Header {
   meta : Metadata
   encoding : Encoding
   data_offset : Int32
 }
+
+pub struct IndexDirectory {
+  // private fields
+}
+pub fn IndexDirectory::add(Self, BinaryBlock) -> Unit raise PcdError
+pub fn IndexDirectory::block_count(Self) -> Int32
+pub fn IndexDirectory::bounds(Self) -> SpatialBounds?
+pub fn IndexDirectory::ranges(Self, SpatialBounds) -> Array[BinaryRange] raise PcdError
 
 #derive(@debug.Debug)
 pub struct Layout {
@@ -232,6 +289,15 @@ pub(all) struct SpatialBounds {
   max : (Double, Double, Double)
 }
 pub fn SpatialBounds::union(Self, Self) -> Self
+
+pub struct SpatialIndex {
+  directory : IndexDirectory
+  tree : LodTree
+  quick : Bytes
+  full : Bytes
+  modified : Int64
+  extra : BytesView
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Value {
