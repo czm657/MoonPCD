@@ -44,7 +44,7 @@ jobs:
           node integrations/viewer/check_lod_edges.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_report.cjs
           VIEWER_REPORT_DIR=_build/report-demo node integrations/viewer/check_spatial.cjs
-          node integrations/viewer/check_pages.cjs
+          node integrations/viewer/check_pages.cjs _build/pages-preview/MoonPCD/index.html
       - name: Verify persistent indexes and geometry comparisons in Chrome
         working-directory: _build/review/src
         run: |
